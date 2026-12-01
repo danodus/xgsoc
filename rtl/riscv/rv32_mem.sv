@@ -70,7 +70,13 @@ module rv32_mem (
     input rd_fp_in,
 
     /* control in (from data memory bus) */
+    input data_ready_in,
     input data_fault_in,
+
+    /* level-sensitive interrupt inputs */
+    input meip_in,
+    input msip_in,
+    input mtip_in,
 
     /* data in */
     input [31:0] pc_in,
@@ -134,7 +140,7 @@ module rv32_mem (
     );
 
     assign branch_pc_out = branch_pc_in;
-    assign branch_mispredicted_out = branch_mispredicted && !flush_in;
+    assign branch_mispredicted_out = branch_mispredicted && !flush_in && !take_interrupt;
 
     /* memory access unit */
     logic mem_misaligned;
@@ -142,8 +148,17 @@ module rv32_mem (
     logic [31:0] read_value;
     logic [3:0] read_mask;
 
-    assign data_read_out = read_in && !mem_misaligned;
-    assign data_write_out = write_in && !mem_misaligned;
+    /* Set once a load or store has been offered to the bus, cleared when it
+     * completes. An interrupt may squash the instruction only before that. */
+    logic mem_issued;
+    logic interrupt_pending;
+    logic take_interrupt;
+    wire mem_read_req = read_in && !mem_misaligned;
+    wire mem_write_req = write_in && !mem_misaligned;
+
+    assign take_interrupt = interrupt_pending && valid_in && !stall_in && !mem_issued;
+    assign data_read_out = mem_read_req && !take_interrupt;
+    assign data_write_out = mem_write_req && !take_interrupt;
     assign data_address_out = {result_in[31:2], 2'b0};
 
     always_comb begin
@@ -316,6 +331,10 @@ module rv32_mem (
         .write_op_in(csr_write_op_in),
         .src_in(csr_src_in),
         .mret_in(mret_in),
+        .interrupt_in(take_interrupt),
+        .meip_in(meip_in),
+        .msip_in(msip_in),
+        .mtip_in(mtip_in),
 
         /* control in (from writeback) */
         .instr_retired_in(valid_out),
@@ -330,6 +349,7 @@ module rv32_mem (
 
         /* control out */
         .trap_out(trap_unreg_out),
+        .interrupt_pending_out(interrupt_pending),
 
         /* data out */
         .read_value_out(csr_read_value),
@@ -357,6 +377,11 @@ module rv32_mem (
 
     always_ff @(posedge clk) begin
         if (ce_i) begin
+            if (data_ready_in)
+                mem_issued <= 1'b0;
+            else if (data_read_out || data_write_out)
+                mem_issued <= 1'b1;
+
             if (!stall_in) begin
     `ifdef RISCV_FORMAL
                 intr_out <= intr_in;
@@ -392,7 +417,7 @@ module rv32_mem (
                     trap_out <= 0;
     `endif
 
-                if (flush_in || mem_exception) begin
+                if (flush_in || mem_exception || take_interrupt) begin
                     valid_out <= 0;
                     rd_write_out <= 0;
                     rd_fp_out <= 0;
@@ -404,6 +429,7 @@ module rv32_mem (
 `ifdef RISCV_FORMAL
             trap_out <= 0;
 `endif
+            mem_issued <= 1'b0;
             valid_out <= 0;
             rd_out <= 0;
             rd_write_out <= 0;

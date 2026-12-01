@@ -16,9 +16,11 @@ module rv32 #(
     input wire logic       ce_i,
     input wire logic       reset_i,
 
-    // interrupts (2)
+    // interrupts: irq_i[0] external, irq_i[1] software, mtip_i timer
     input wire logic  [1:0]  irq_i,
+    input wire logic         mtip_i,
     output     logic  [1:0]  eoi_o,
+    output     logic [63:0]  cycle_o,
 
     // memory
     output      logic        sel_o,
@@ -58,6 +60,7 @@ module rv32 #(
     logic mem_fault;
 
     assign mem_read_value = data_in_i;
+    assign eoi_o = 2'b00;
 
     assign addr_o = mem_address;
     assign we_o = mem_write;
@@ -92,6 +95,7 @@ module rv32 #(
     assign mem_ready = ce_i;
 */
     logic [63:0] cycle;
+    assign cycle_o = cycle;
 
     rv32_bus_arbiter bus_arbiter(
         .clk(clk),
@@ -149,6 +153,10 @@ module rv32 #(
         .data_write_value_out(data_write_value),
         .data_ready_in(data_ready),
         .data_fault_in(data_fault),
+
+        .meip_in(irq_i[0]),
+        .msip_in(irq_i[1]),
+        .mtip_in(mtip_i),
 
         // timer
         .cycle_out(cycle)

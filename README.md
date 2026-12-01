@@ -6,7 +6,7 @@ The documentation is available here: https://danodus.github.io/xgsoc/
 
 # Features
 
-- RISC-V (RV32IMFC)
+- RISC-V (RV32IMFC) with machine-mode timer, software, and external interrupts
 - UART (1000000-N-8-1)
 - SDRAM (32MiB shared between CPU and video)
 - Set associative cache (4-way with LRU replacement policy)
@@ -131,6 +131,7 @@ The following programs are available:
 | bench_coremark  | Benchmark Coremark                                  | `b`           |
 | write_sd_image  | Write bootable SD card image (see section below)    | `b`           |
 | hello           | Hello world example                                 | `b`           |
+| test_irq        | Machine timer interrupt                             | `b`           |
 | factorial       | Factorial example                                   | `b`           |
 | sinus           | Sinus example                                       | `b`           |
 | forth           | Forth language                                      | `b`           |

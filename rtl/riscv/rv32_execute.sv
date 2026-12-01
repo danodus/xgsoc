@@ -35,6 +35,10 @@ module rv32_execute #(
     input stall_in,
     input external_stall_in,
     input flush_in,
+    /* Trap or mispredict. Cancels DIV/FPU so the result cannot land in the
+       handler. flush_in is also high while those units are busy, so it cannot
+       be used for this. */
+    input kill_in,
     input mem_flush_in,
     input writeback_flush_in,
 
@@ -171,6 +175,9 @@ module rv32_execute #(
      * rd_write still describes a live op. Requiring valid_in let OP-FP fall
      * through to alu_result (ZERO+FOUR => 0x4) on FPGA. */
     logic fpu_hold;
+    /* The start cycle is bubbled, so commit must not reuse pc_out. A trap on
+       the result would otherwise return to a stale PC, including 0. */
+    logic [31:0] pc_saved;
     logic fpu_wr;
     logic fpu_busy;
     logic [31:0] fpu_out;
@@ -195,7 +202,7 @@ module rv32_execute #(
     wire fpu_rm_bad = fpu_en_in && (fused_fp || op_fp_rm) &&
                       (instr_fpu_in[14:12] == 3'b111) && (frm_eff > 3'd4);
 
-    assign fpu_wr = fpu_en_in && rd_write_in && !external_stall_in && !fpu_hold && !alu_div_busy && !fpu_rm_bad;
+    assign fpu_wr = fpu_en_in && rd_write_in && !external_stall_in && !fpu_hold && !alu_div_busy && !fpu_rm_bad && !kill_in;
     /* Stall for the wr cycle and while the unit is working. The cycle after
      * busy falls has fpu_hold still set and alu_was_busy=1 for commit. */
     assign fpu_busy_for_hazard = fpu_wr || (fpu_hold && fpu_busy);
@@ -207,6 +214,13 @@ module rv32_execute #(
             alu_was_busy <= 0;
             rd_write_out_saved <= 0;
             rd_out_saved <= 0;
+            rd_fp_saved <= 0;
+            was_fpu_saved <= 0;
+            fpu_hold <= 0;
+        end else if (ce_i && kill_in) begin
+            /* The in-flight op is cancelled below. Forget its commit. */
+            alu_was_busy <= 0;
+            rd_write_out_saved <= 0;
             rd_fp_saved <= 0;
             was_fpu_saved <= 0;
             fpu_hold <= 0;
@@ -224,11 +238,13 @@ module rv32_execute #(
                 rd_out_saved <= rd_in;
                 rd_fp_saved <= rd_fp_in;
                 was_fpu_saved <= 1;
+                pc_saved <= pc_in;
             end else if (!external_stall_in && !alu_was_busy && alu_busy_out) begin
                 rd_write_out_saved <= rd_write_in;
                 rd_out_saved <= rd_in;
                 rd_fp_saved <= rd_fp_in;
                 was_fpu_saved <= fpu_en_in;
+                pc_saved <= pc_in;
             end
 
             if (!external_stall_in) begin
@@ -248,6 +264,7 @@ module rv32_execute #(
         /* control in */
         .stall_in(stall_in),
         .external_stall_in(external_stall_in),
+        .kill_in(kill_in),
         .op_in(alu_op_in),
         .sub_sra_in(alu_sub_sra_in),
         .src1_in(alu_src1_in),
@@ -273,6 +290,7 @@ module rv32_execute #(
         .reset(reset),
         .ce(ce_i),
         .wr(fpu_wr),
+        .kill(kill_in),
         .instr(instr_fpu_in),
         .frm(frm_eff),
         .rs1(rs1_value),
@@ -308,7 +326,7 @@ module rv32_execute #(
 
     always_ff @(posedge clk) begin
         if (ce_i) begin
-            if (flush_in && !multi_cycle_busy) begin
+            if (kill_in || (flush_in && !multi_cycle_busy)) begin
                 branch_predicted_taken_out <= 0;
                 valid_out <= 0;
                 exception_out <= 0;
@@ -356,6 +374,7 @@ module rv32_execute #(
                     rd_fp_out <= rd_fp_saved;
                     fflags_out <= was_fpu_saved ? fpu_fflags : 5'b0;
                     fflags_valid_out <= was_fpu_saved;
+                    pc_out <= pc_saved;
                     valid_out <= 1;
                     exception_out <= 0;
                     mem_read_out <= 0;

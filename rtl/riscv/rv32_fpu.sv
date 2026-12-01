@@ -17,6 +17,9 @@ module rv32_fpu (
     input             reset,
     input             ce,
     input             wr,
+    /* Abandon the operation. Used when a trap or a mispredict squashes the
+       instruction that started it, so the result cannot retire later. */
+    input             kill,
     input      [31:2] instr,
     input      [2:0]  frm,
     input      [31:0] rs1,
@@ -402,7 +405,9 @@ module rv32_fpu (
             flags_pulse <= 1'b0;
         end else if (ce) begin
             flags_pulse <= 1'b0;
-            if (wr && (state == ST_IDLE)) begin
+            if (kill) begin
+                state <= ST_IDLE;
+            end else if (wr && (state == ST_IDLE)) begin
                 rm_q <= rm_now;
                 fma_pend <= 1'b0;
                 begin : issue

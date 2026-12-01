@@ -22,6 +22,9 @@
 #define CONFIG4          (BASE_IO + 56)
 #define PCM              (BASE_IO + 60)
 #define ZOOM             (BASE_IO + 128)
+#define MTIMECMP         (BASE_IO + 132)
+#define MTIMECMPH        (BASE_IO + 136)
+#define MSIP             (BASE_IO + 140)
 
 #define MEM_WRITE(_addr_, _value_) (*((volatile unsigned int *)(_addr_)) = _value_)
 #define MEM_READ(_addr_) *((volatile unsigned int *)(_addr_))

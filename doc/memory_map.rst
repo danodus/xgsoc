@@ -28,4 +28,9 @@ CONFIG (4)          BASE_IO + 56
 PCM                 BASE_IO + 60
 USB                 BASE_IO + 64
 ZOOM                BASE_IO + 128
+MTIMECMP            BASE_IO + 132
+MTIMECMPH           BASE_IO + 136
+MSIP                BASE_IO + 140
 ==================  ===============
+
+``time`` and ``timeh`` are the 64-bit cycle counter. ``MTIP`` is pending while that counter is greater than or equal to the compare value in ``MTIMECMP`` / ``MTIMECMPH``. ``MSIP`` bit 0 is the machine software interrupt. The machine external interrupt is the USB interrupt when the USB host is built. The millisecond counter at ``CLOCK`` is not the interrupt time base.

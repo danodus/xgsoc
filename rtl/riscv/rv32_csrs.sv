@@ -178,6 +178,12 @@ module rv32_csrs (
     input [1:0] write_op_in,
     input src_in,
     input mret_in,
+    input interrupt_in,
+
+    /* level-sensitive interrupt inputs. mip is read-only. */
+    input meip_in,
+    input msip_in,
+    input mtip_in,
 
     /* control in (from writeback) */
     input instr_retired_in,
@@ -194,6 +200,7 @@ module rv32_csrs (
 
     /* control out */
     output logic trap_out,
+    output logic interrupt_pending_out,
 
     /* data out */
     output logic [31:0] read_value_out,
@@ -220,9 +227,6 @@ module rv32_csrs (
     logic mcause_interrupt;
     logic [3:0] mcause_code;
     logic [31:0] mtval;
-    logic mip_meip;
-    logic mip_mtip;
-    logic mip_msip;
     logic [63:0] cycle;
     logic [63:0] instret;
     logic [4:0] fflags;
@@ -232,7 +236,7 @@ module rv32_csrs (
     assign cycle_out = cycle;
     assign frm_out = frm;
     /* A CSR write of frm/fcsr is visible to an FP op issued in the same cycle. */
-    assign frm_bypass_en_out = write_in && !stall_in && !flush_in &&
+    assign frm_bypass_en_out = write_in && !stall_in && !flush_in && !interrupt_in &&
                                ((csr_in == `RV32_CSR_FRM) || (csr_in == `RV32_CSR_FCSR));
     assign frm_bypass_out = (csr_in == `RV32_CSR_FCSR) ? new_value[7:5] : new_value[2:0];
 
@@ -278,7 +282,7 @@ module rv32_csrs (
             `RV32_CSR_MEPC:           read_value_out = {mepc, 1'b0};
             `RV32_CSR_MCAUSE:         read_value_out = {mcause_interrupt, 27'b0, mcause_code};
             `RV32_CSR_MTVAL:          read_value_out = mtval;
-            `RV32_CSR_MIP:            read_value_out = {20'b0, mip_meip, 3'b0, mip_mtip, 3'b0, mip_msip, 3'b0};
+            `RV32_CSR_MIP:            read_value_out = {20'b0, meip_in, 3'b0, mtip_in, 3'b0, msip_in, 3'b0};
             `RV32_CSR_PMPCFG0:        read_value_out = 32'b0;
             `RV32_CSR_PMPCFG1:        read_value_out = 32'b0;
             `RV32_CSR_PMPCFG2:        read_value_out = 32'b0;
@@ -382,14 +386,40 @@ module rv32_csrs (
         endcase
     end
 
+    logic [31:0] mtvec_addr;
+    logic [3:0] interrupt_cause;
+
+    assign mtvec_addr = {mtvec_base, 2'b0};
+
+    /* External, then software, then timer. */
+    always_comb begin
+        if (mie_meie && meip_in)
+            interrupt_cause = `RV32_MCAUSE_MACHINE_EXTERNAL_INTERRUPT;
+        else if (mie_msie && msip_in)
+            interrupt_cause = `RV32_MCAUSE_MACHINE_SOFTWARE_INTERRUPT;
+        else
+            interrupt_cause = `RV32_MCAUSE_MACHINE_TIMER_INTERRUPT;
+    end
+
+    assign interrupt_pending_out = mstatus_mie && (
+        (mie_meie && meip_in) ||
+        (mie_msie && msip_in) ||
+        (mie_mtie && mtip_in));
+
     always_comb begin
         trap_out = 0;
         trap_pc_out = 32'bx;
 
-        if (!stall_in && !flush_in) begin
+        if (interrupt_in && !stall_in) begin
+            trap_out = 1;
+            if (mtvec_mode == `RV32_MTVEC_MODE_VECTORED)
+                trap_pc_out = mtvec_addr + {26'b0, interrupt_cause, 2'b0};
+            else
+                trap_pc_out = mtvec_addr;
+        end else if (!stall_in && !flush_in) begin
             if (exception_in) begin
                 trap_out = 1;
-                trap_pc_out = {mtvec_base, 2'b0};
+                trap_pc_out = mtvec_addr;
             end else if (mret_in) begin
                 trap_out = 1;
                 trap_pc_out = {mepc, 1'b0};
@@ -399,7 +429,15 @@ module rv32_csrs (
 
     always_ff @(posedge clk) begin
         if (ce_i) begin
-            if (!stall_in && !flush_in) begin
+            if (interrupt_in && !stall_in) begin
+                /* The interrupted instruction is squashed and restarts after mret. */
+                mepc <= pc_in[31:1];
+                mcause_interrupt <= 1'b1;
+                mcause_code <= interrupt_cause;
+                mtval <= 32'b0;
+                mstatus_mpie <= mstatus_mie;
+                mstatus_mie <= 1'b0;
+            end else if (!stall_in && !flush_in) begin
                 if (write_in) begin
                     case (csr_in)
                         `RV32_CSR_FFLAGS:   fflags <= new_value[4:0];
@@ -423,11 +461,13 @@ module rv32_csrs (
 
                 if (exception_in) begin
                     mepc <= pc_in[31:1];
-                    mcause_interrupt <= 0;
+                    mcause_interrupt <= 1'b0;
                     mcause_code <= exception_cause_in;
+                    mstatus_mpie <= mstatus_mie;
+                    mstatus_mie <= 1'b0;
                 end else if (mret_in) begin
                     mstatus_mie <= mstatus_mpie;
-                    mstatus_mpie <= 1;
+                    mstatus_mpie <= 1'b1;
                 end
             end
 
@@ -438,9 +478,18 @@ module rv32_csrs (
         if (reset) begin
             cycle <= 0;
             instret <= 0;
-            mstatus_mie <= 0;
-            mcause_interrupt <= 0;
-            mcause_code <= 0;
+            mstatus_mie <= 1'b0;
+            mstatus_mpie <= 1'b0;
+            mie_meie <= 1'b0;
+            mie_mtie <= 1'b0;
+            mie_msie <= 1'b0;
+            mtvec_base <= 30'b0;
+            mtvec_mode <= `RV32_MTVEC_MODE_DIRECT;
+            mscratch <= 32'b0;
+            mepc <= 31'b0;
+            mcause_interrupt <= 1'b0;
+            mcause_code <= 4'b0;
+            mtval <= 32'b0;
             fflags <= 5'b0;
             frm <= 3'b000;
         end

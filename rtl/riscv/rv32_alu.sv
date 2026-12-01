@@ -33,6 +33,10 @@ module rv32_alu (
     input ce_i,
     input stall_in,
     input external_stall_in,
+    /* Drop an in-flight DIV/REM without writing its result. A trap taken on
+       the instruction ahead of the divide does not wait for it, and the
+       pipeline flush does not reach this unit. */
+    input kill_in,
 
     /* control in */
     input [4:0] op_in,
@@ -162,7 +166,10 @@ module rv32_alu (
             div_by_zero <= 0;
             div_src1 <= 0;
         end else if (ce_i) begin
-            if (div_start && !div_active && !div_ready && !external_stall_in) begin
+            if (kill_in) begin
+                div_active <= 0;
+                div_ready <= 0;
+            end else if (div_start && !div_active && !div_ready && !external_stall_in) begin
                 div_active <= 1;
                 div_ctr <= 31;
                 div_op <= op_in;

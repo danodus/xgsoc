@@ -38,6 +38,11 @@ module rv32_core #(
     input data_ready_in,
     input data_fault_in,
 
+    /* level-sensitive interrupts */
+    input meip_in,
+    input msip_in,
+    input mtip_in,
+
     /* timer */
     output logic [63:0] cycle_out
 );
@@ -471,6 +476,7 @@ module rv32_core #(
         .stall_in(execute_stall),
         .external_stall_in(execute_external_stall),
         .flush_in(execute_flush),
+        .kill_in(mem_trap_unreg || mem_branch_mispredicted),
         .mem_flush_in(mem_flush),
         .writeback_flush_in(writeback_flush),
 
@@ -623,7 +629,11 @@ module rv32_core #(
         .rd_fp_in(execute_rd_fp),
 
         /* control in (from memory bus) */
+        .data_ready_in(data_ready_in),
         .data_fault_in(data_fault_in),
+        .meip_in(meip_in),
+        .msip_in(msip_in),
+        .mtip_in(mtip_in),
 
         /* data in */
         .pc_in(execute_pc),

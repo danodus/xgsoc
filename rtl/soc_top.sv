@@ -115,6 +115,9 @@ module soc_top #(
     // 14 hw configuration / --
     // 15 PCM sample / PCM status
     // 32 zoom / zoom ([1:0]: 0 native, 1 half, 2 quarter)
+    // 33 mtimecmp[31:0] / mtimecmp[31:0]
+    // 34 mtimecmp[63:32] / mtimecmp[63:32]
+    // 35 msip / msip (bit 0). time/timeh CSRs are mtime. MTIP is mtime >= mtimecmp.
 
     logic is_simulation, is_graphite_avail, is_usb_avail, is_ps2_mouse_avail, is_ps2_kbd_avail, is_video_avail, is_audio_avail;
 `ifndef SYNTHESIS
@@ -278,6 +281,16 @@ module soc_top #(
     logic pm_sel;
     assign pm_sel = adr[31:28] == 4'hF;
 
+    logic [63:0] cpu_cycle;
+    logic [63:0] mtimecmp = 64'hFFFFFFFFFFFFFFFF;
+    logic msip = 1'b0;
+    logic usb_intr;
+    logic mtip;
+    assign mtip = cpu_cycle >= mtimecmp;
+`ifndef USB
+    assign usb_intr = 1'b0;
+`endif
+
     rv32 #(
         .RESET_VEC_ADDR(32'hF0000000)
     ) cpu(
@@ -285,9 +298,11 @@ module soc_top #(
         .reset_i(~rst_n),
         .ce_i(cpu_ce),
 
-        // interrupts (2)
-        .irq_i(2'b00),
+        // irq_i[0] external, irq_i[1] software
+        .irq_i({msip, usb_intr}),
+        .mtip_i(mtip),
         .eoi_o(),
+        .cycle_o(cpu_cycle),
 
         // memory
         .sel_o(cpu_sel),
@@ -425,7 +440,7 @@ module soc_top #(
         .m_data_o(sie_di),
         .m_rd(rd),
         .m_wr(wr),
-        .m_intr_o(),
+        .m_intr_o(usb_intr),
 
         .utmi_data_in_i(utmi_data_in),
         .utmi_rxvalid_i(utmi_rxvalid),
@@ -579,6 +594,9 @@ module soc_top #(
 `ifdef VIDEO_FB
         (iowadr == 6'd32) ? {30'b0, zoom_req} :
 `endif // VIDEO_FB
+        (iowadr == 6'd33) ? mtimecmp[31:0] :
+        (iowadr == 6'd34) ? mtimecmp[63:32] :
+        (iowadr == 6'd35) ? {31'b0, msip} :
         32'd0);
 
     assign dataTx = outbus[7:0];
@@ -626,6 +644,8 @@ module soc_top #(
         if (~rst_n) begin
             led_o <= 8'd0;
             spiCtrl <= 4'd0;
+            mtimecmp <= 64'hFFFFFFFFFFFFFFFF;
+            msip <= 1'b0;
 `ifdef VIDEO_FB
             fb_addr <= DEFAULT_FB_ADDRESS;
             zoom_req <= 2'd0;
@@ -668,6 +688,12 @@ module soc_top #(
                         zoom_req <= outbus[1:0];
                 end
 `endif // VIDEO
+                else if (iowadr == 6'd33)
+                    mtimecmp[31:0] <= outbus;
+                else if (iowadr == 6'd34)
+                    mtimecmp[63:32] <= outbus;
+                else if (iowadr == 6'd35)
+                    msip <= outbus[0];
             end
         end
     end
