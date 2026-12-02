@@ -390,6 +390,37 @@ module rv32_fpu (
         .out(norm_clz)
     );
 
+    /* Exponent add/compare and the 96-bit fraction adder stay in their own
+     * modules. One abc9 run over both carry chains loops norm_frac back
+     * into the exponent adder. */
+    wire               exp_x_gt_y, exp_x_eq_y;
+    wire signed [15:0] exp_x_sub_y, exp_y_sub_x, exp_x_plus_y;
+    wire               frac_x_gt_y;
+    wire [95:0]        add_mag;
+    wire               add_sticky;
+    fpu_exp_alu exp_alu (
+        .x(x_exp),
+        .y(y_exp),
+        .x_gt_y(exp_x_gt_y),
+        .x_eq_y(exp_x_eq_y),
+        .x_sub_y(exp_x_sub_y),
+        .y_sub_x(exp_y_sub_x),
+        .x_plus_y(exp_x_plus_y)
+    );
+    fpu_frac_cmp frac_cmp (
+        .x(x_frac),
+        .y(y_frac),
+        .x_gt_y(frac_x_gt_y)
+    );
+    fpu_frac_add frac_add (
+        .y(y_frac),
+        .x(x_frac),
+        .sub(do_sub),
+        .sticky(x_sticky),
+        .mag(add_mag),
+        .st(add_sticky)
+    );
+
     assign busy = (state != ST_IDLE);
     assign out = result_q;
     assign fflags = flags_q;
@@ -649,7 +680,7 @@ module rv32_fpu (
                 end
             end else if (state == ST_ALIGN) begin
                 logic x_zero, y_zero, x_bigger;
-                logic signed [15:0] big_exp, small_exp, diff;
+                logic signed [15:0] big_exp, diff;
                 logic big_sign, small_sign;
                 logic [95:0] big_frac, small_frac;
                 logic [96:0] sh;
@@ -659,9 +690,9 @@ module rv32_fpu (
                 if (y_zero && !x_zero)
                     x_bigger = 1'b1;
                 else if (!x_zero && !y_zero) begin
-                    if (x_exp > y_exp)
+                    if (exp_x_gt_y)
                         x_bigger = 1'b1;
-                    else if ((x_exp == y_exp) && (x_frac > y_frac))
+                    else if (exp_x_eq_y && frac_x_gt_y)
                         x_bigger = 1'b1;
                 end
                 if (x_bigger) begin
@@ -669,17 +700,17 @@ module rv32_fpu (
                     big_exp = x_exp;
                     big_sign = x_sign;
                     small_frac = y_frac;
-                    small_exp = y_exp;
                     small_sign = y_sign;
                 end else begin
                     big_frac = y_frac;
                     big_exp = y_exp;
                     big_sign = y_sign;
                     small_frac = x_frac;
-                    small_exp = x_exp;
                     small_sign = x_sign;
                 end
-                diff = big_exp - small_exp;
+                /* Precomputed in fpu_exp_alu. A subtract of the muxed exponents
+                 * here is what abc9 folds back into that adder. */
+                diff = x_bigger ? exp_x_sub_y : exp_y_sub_x;
                 if ((small_frac == 0) || (diff < 0))
                     diff = 0;
                 sh = shr96(small_frac, diff);
@@ -693,37 +724,10 @@ module rv32_fpu (
                 do_sub <= big_sign ^ small_sign;
                 state <= ST_ADD;
             end else if (state == ST_ADD) begin
-                logic [96:0] acc;
-                logic [95:0] mag;
-                logic st;
-                logic signed [15:0] expn;
-                if (do_sub) begin
-                    acc = {1'b0, y_frac} - {1'b0, x_frac};
-                    if (x_sticky) begin
-                        if (acc == 0) begin
-                            mag = 96'b0;
-                            expn = y_exp;
-                            st = 1'b1;
-                        end else begin
-                            mag = acc[95:0] - 96'd1;
-                            expn = y_exp;
-                            st = 1'b1;
-                        end
-                    end else begin
-                        mag = acc[95:0];
-                        expn = y_exp;
-                        st = 1'b0;
-                    end
-                end else begin
-                    acc = {1'b0, y_frac} + {1'b0, x_frac};
-                    mag = acc[95:0];
-                    expn = y_exp;
-                    st = x_sticky;
-                end
-                norm_frac <= mag;
-                sum_sticky <= st;
+                norm_frac <= add_mag;
+                sum_sticky <= add_sticky;
                 sum_sign <= y_sign;
-                sum_exp <= expn;
+                sum_exp <= y_exp;
                 state <= ST_NORM;
             end else if (state == ST_NORM) begin
                 logic signed [15:0] sh;
@@ -776,10 +780,10 @@ module rv32_fpu (
                 prod = x_frac[23:0] * y_frac[23:0];
                 if (prod[47]) begin
                     frac = {48'b0, prod};
-                    expm = x_exp + y_exp - 16'sd126;
+                    expm = exp_x_plus_y - 16'sd126;
                 end else begin
                     frac = {48'b0, prod[46:0], 1'b0};
-                    expm = x_exp + y_exp - 16'sd127;
+                    expm = exp_x_plus_y - 16'sd127;
                 end
                 if (fma_pend) begin
                     x_frac <= frac;
@@ -854,6 +858,73 @@ module rv32_fpu (
             end
         end
     end
+endmodule
+
+/* Signed exponent compare and add. keep_hierarchy stops flatten from
+ * handing this carry chain to the same abc9 run as the fraction adder. */
+(* keep_hierarchy *)
+module fpu_exp_alu (
+    input  signed [15:0] x,
+    input  signed [15:0] y,
+    output               x_gt_y,
+    output               x_eq_y,
+    output signed [15:0] x_sub_y,
+    output signed [15:0] y_sub_x,
+    output signed [15:0] x_plus_y
+);
+    assign x_gt_y   = x > y;
+    assign x_eq_y   = x == y;
+    assign x_sub_y  = x - y;
+    assign y_sub_x  = y - x;
+    assign x_plus_y = x + y;
+endmodule
+
+/* 96-bit magnitude compare. Same reason as fpu_exp_alu. */
+(* keep_hierarchy *)
+module fpu_frac_cmp (
+    input  [95:0] x,
+    input  [95:0] y,
+    output        x_gt_y
+);
+    assign x_gt_y = x > y;
+endmodule
+
+/* Add or subtract the aligned significands, including the sticky borrow. */
+(* keep_hierarchy *)
+module fpu_frac_add (
+    input  [95:0] y,
+    input  [95:0] x,
+    input         sub,
+    input         sticky,
+    output [95:0] mag,
+    output        st
+);
+    logic [96:0] acc;
+    logic [95:0] mag_w;
+    logic        st_w;
+    always_comb begin
+        if (sub) begin
+            acc = {1'b0, y} - {1'b0, x};
+            if (sticky) begin
+                if (acc == 0) begin
+                    mag_w = 96'b0;
+                    st_w  = 1'b1;
+                end else begin
+                    mag_w = acc[95:0] - 96'd1;
+                    st_w  = 1'b1;
+                end
+            end else begin
+                mag_w = acc[95:0];
+                st_w  = 1'b0;
+            end
+        end else begin
+            acc = {1'b0, y} + {1'b0, x};
+            mag_w = acc[95:0];
+            st_w  = sticky;
+        end
+    end
+    assign mag = mag_w;
+    assign st = st_w;
 endmodule
 
 /* Count leading zeros. W_IN must be a power of two. */
