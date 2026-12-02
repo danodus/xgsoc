@@ -38,9 +38,16 @@ module icepi_zero_top(
 `endif // VIDEO
      
     // SD/MMC Interface (Support either SPI or nibble-mode)
-    inout logic       sd_clk, sd_cmd,
-    inout logic [3:0] sd_dat,
+    // Escaped names must end with whitespace so the brackets match the LPF.
+    output      logic       sd_clk, sd_cmd,
+    input  wire logic  \sd_dat[0] ,
+    output      logic  \sd_dat[1] ,
+    output      logic  \sd_dat[2] ,
+    output      logic  \sd_dat[3]
 );
+
+    assign \sd_dat[1] = 1'b1;
+    assign \sd_dat[2] = 1'b1;
 
 	assign usb_pull_dp = 2'b11; 	// pull USB D+ to +3.3V through 1.5K resistor
 	assign usb_pull_dn = 2'b11; 	// pull USB D- to +3.3V through 1.5K resistor
@@ -127,10 +134,10 @@ module icepi_zero_top(
         // LED
         .led_o(led8),
         // SD card
-        .sd_do_i(sd_dat[0]),
+        .sd_do_i(\sd_dat[0] ),
         .sd_di_o(sd_cmd),
         .sd_ck_o(sd_clk),
-        .sd_cs_n_o(sd_dat[3]),
+        .sd_cs_n_o(\sd_dat[3] ),
 `ifdef VIDEO
         // VGA video
         .vga_hsync_o(vga_hsync),

@@ -118,8 +118,7 @@ firmware:
 	cp $(FIRMWARE_DIR)/firmware.hex .
 
 top.json: $(SRC)
-#	$(YOSYS) -ql top.log -p 'verilog_defines $(DEFINES) ; read_verilog -sv $(SRC); synth_ecp5 -top $(TOP_MODULE) -json top.json'
-	$(YOSYS) -ql top.log -p 'scratchpad -set abc9.xaiger 1; verilog_defines $(DEFINES); read_verilog -sv $(SRC); synth_ecp5 -top $(TOP_MODULE) -json top.json'
+	$(YOSYS) -ql top.log -p 'verilog_defines $(DEFINES) ; read_verilog -sv $(SRC); synth_ecp5 -top $(TOP_MODULE) -json top.json'
 
 top.asc: top.json $(PIN_DEF)
 	$(NEXTPNR) -l top_nextpnr.log --$(DEVICE) --package $(PACKAGE) --json top.json --lpf $(PIN_DEF) --textcfg top.asc --randomize-seed --timing-allow-fail
