@@ -14,7 +14,10 @@ module icepi_zero_top(
 
     // USB
     output      logic [1:0] usb_pull_dp, usb_pull_dn,
-    inout       logic [1:0] usb_dp, usb_dn,  // USB
+    input wire  logic  \usb_dp[0] ,  // ps/2 keyboard clock
+    input wire  logic  \usb_dn[0] ,  // ps/2 keyboard data
+    inout       logic  \usb_dp[1] ,  // ps/2 mouse clock
+    inout       logic  \usb_dn[1] ,  // ps/2 mouse data
 
     // USB Slave (FT231x) interface 
     output      logic usb_tx,
@@ -156,13 +159,13 @@ module icepi_zero_top(
 `endif // VIDEO
 `ifdef PS2_KBD
         // PS/2 keyboard
-        .ps2clka_i(usb_dp[0]),  // keyboard clock
-        .ps2data_i(usb_dn[0]),  // keyboard data
+        .ps2clka_i(\usb_dp[0] ),  // keyboard clock
+        .ps2data_i(\usb_dn[0] ),  // keyboard data
 `endif // PS2_KBD
 `ifdef PS2_MOUSE
         // PS/2 mouse
-        .ps2clkb_io(usb_dp[1]), // mouse clock
-        .ps2datb_io(usb_dn[1]), // mouse data
+        .ps2clkb_io(\usb_dp[1] ), // mouse clock
+        .ps2datb_io(\usb_dn[1] ), // mouse data
 `endif // PS2_MOUSE
         // SDRAM
         .sdram_cas_n_o(sdram_casn),

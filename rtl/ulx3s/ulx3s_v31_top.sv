@@ -14,7 +14,10 @@ module ulx3s_v31_top(
     output      logic       wifi_en,
 
     // User GPIO (56 I/O pins) Header
-    inout       logic [27:0] gp, gn,  // GPIO Header pins available as one data block
+    input  wire logic       \gn[1] ,    // ps/2 keyboard clock
+    input  wire logic       \gn[3] ,    // ps/2 keyboard data
+    inout       logic       \gn[0] ,    // ps/2 mouse clock
+    inout       logic       \gn[2] ,    // ps/2 mouse data
 
     // USB Slave (FT231x) interface 
     output      logic ftdi_rxd,
@@ -159,13 +162,13 @@ module ulx3s_v31_top(
 `endif // VIDEO
 `ifdef PS2_KBD
         // PS/2 keyboard
-        .ps2clka_i(gn[1]),  // keyboard clock
-        .ps2data_i(gn[3]),  // keyboard data
+        .ps2clka_i(\gn[1] ),  // keyboard clock
+        .ps2data_i(\gn[3] ),  // keyboard data
 `endif // PS2_KBD
 `ifdef PS2_MOUSE
         // PS/2 mouse
-        .ps2clkb_io(gn[0]), // mouse clock
-        .ps2datb_io(gn[2]), // mouse data
+        .ps2clkb_io(\gn[0] ), // mouse clock
+        .ps2datb_io(\gn[2] ), // mouse data
 `endif // PS2_MOUSE
 `ifdef USB
         // USB
