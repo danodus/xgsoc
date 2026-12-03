@@ -47,6 +47,7 @@ module rv32_fpu (
     localparam [3:0] ST_DIV   = 4'd6;
     localparam [3:0] ST_SQRT  = 4'd7;
     localparam [3:0] ST_F2I   = 4'd8;
+    localparam [3:0] ST_SHIFT = 4'd9;
 
     localparam [2:0] RM_RNE = 3'b000;
     localparam [2:0] RM_RTZ = 3'b001;
@@ -157,21 +158,6 @@ module rv32_fpu (
                 shr_jam64 = {63'b0, a != 0};
             else
                 shr_jam64 = (a >> amt) | {63'b0, |(a & ~({64{1'b1}} << amt))};
-        end
-    endfunction
-
-    /* {shifted[95:0], sticky}. amt>=96 collapses to a sticky bit. */
-    function automatic [96:0] shr96(input [95:0] a, input [15:0] amt);
-        logic [95:0] s;
-        begin
-            if (amt == 0)
-                shr96 = {a, 1'b0};
-            else if (amt >= 16'd96)
-                shr96 = {96'b0, |a};
-            else begin
-                s = a >> amt;
-                shr96 = {s, |(a & ~({96{1'b1}} << amt))};
-            end
         end
     endfunction
 
@@ -363,6 +349,14 @@ module rv32_fpu (
     reg signed [15:0] sqrt_exp;
 
     reg [95:0] norm_frac;
+    /* Shared jam shifter. See fpu_shifter. sh_norm selects the consumer:
+     * 0 writes x_frac for align, 1 writes the pack registers for normalize.
+     * sh_exp_adj is the signed normalize distance (positive means left). */
+    reg        sh_left, sh_norm;
+    reg [15:0] sh_rem;
+    reg        sh_sticky;
+    reg [95:0] sh_frac;
+    reg signed [15:0] sh_exp_adj;
     reg [63:0] f2i_sig;
     reg [15:0] f2i_inc;
     reg f2i_sign;
@@ -419,6 +413,20 @@ module rv32_fpu (
         .sticky(x_sticky),
         .mag(add_mag),
         .st(add_sticky)
+    );
+    wire [95:0] sh_frac_n;
+    wire        sh_sticky_n;
+    wire [15:0] sh_rem_n;
+    wire        sh_done;
+    fpu_shifter shifter (
+        .frac(sh_frac),
+        .sticky(sh_sticky),
+        .rem(sh_rem),
+        .left(sh_left),
+        .frac_o(sh_frac_n),
+        .sticky_o(sh_sticky_n),
+        .rem_o(sh_rem_n),
+        .done(sh_done)
     );
 
     assign busy = (state != ST_IDLE);
@@ -683,7 +691,6 @@ module rv32_fpu (
                 logic signed [15:0] big_exp, diff;
                 logic big_sign, small_sign;
                 logic [95:0] big_frac, small_frac;
-                logic [96:0] sh;
                 x_zero = (x_frac == 0);
                 y_zero = (y_frac == 0);
                 x_bigger = 1'b0;
@@ -713,16 +720,47 @@ module rv32_fpu (
                 diff = x_bigger ? exp_x_sub_y : exp_y_sub_x;
                 if ((small_frac == 0) || (diff < 0))
                     diff = 0;
-                sh = shr96(small_frac, diff);
                 y_frac <= big_frac;
                 y_exp <= big_exp;
                 y_sign <= big_sign;
-                x_frac <= sh[96:1];
-                x_sticky <= sh[0];
                 x_sign <= small_sign;
                 x_exp <= big_exp;
                 do_sub <= big_sign ^ small_sign;
-                state <= ST_ADD;
+                if (diff == 0) begin
+                    x_frac <= small_frac;
+                    x_sticky <= 1'b0;
+                    state <= ST_ADD;
+                end else if (diff >= 16'sd96) begin
+                    x_frac <= 96'b0;
+                    x_sticky <= |small_frac;
+                    state <= ST_ADD;
+                end else begin
+                    sh_left <= 1'b0;
+                    sh_norm <= 1'b0;
+                    sh_rem <= 16'(diff);
+                    sh_sticky <= 1'b0;
+                    sh_frac <= small_frac;
+                    state <= ST_SHIFT;
+                end
+            end else if (state == ST_SHIFT) begin
+                if (sh_done) begin
+                    if (sh_norm) begin
+                        pack_sign <= sum_sign;
+                        /* sum_exp is the true biased exponent of bit 47.
+                         * Pack wants that minus 1, adjusted by the shift. */
+                        pack_exp <= sum_exp - sh_exp_adj - 16'sd1;
+                        pack_sig <= wide_sig(sh_frac_n, sh_sticky_n);
+                        state <= ST_PACK;
+                    end else begin
+                        x_frac <= sh_frac_n;
+                        x_sticky <= sh_sticky_n;
+                        state <= ST_ADD;
+                    end
+                end else begin
+                    sh_frac <= sh_frac_n;
+                    sh_sticky <= sh_sticky_n;
+                    sh_rem <= sh_rem_n;
+                end
             end else if (state == ST_ADD) begin
                 norm_frac <= add_mag;
                 sum_sticky <= add_sticky;
@@ -731,9 +769,6 @@ module rv32_fpu (
                 state <= ST_NORM;
             end else if (state == ST_NORM) begin
                 logic signed [15:0] sh;
-                logic [95:0] shifted;
-                logic st;
-                logic [96:0] shs;
                 if ((norm_frac == 0) && !sum_sticky) begin
                     result_q <= {do_sub ? (rm_q == RM_RDN) : sum_sign, 31'b0};
                     flags_q <= 5'b0;
@@ -746,22 +781,22 @@ module rv32_fpu (
                     state <= ST_PACK;
                 end else begin
                     sh = {9'b0, norm_clz} - 16'sd80;
-                    if (sh > 0) begin
-                        shifted = norm_frac << sh[6:0];
-                        st = sum_sticky;
-                    end else if (sh < 0) begin
-                        shs = shr96(norm_frac, -sh);
-                        shifted = shs[96:1];
-                        st = sum_sticky | shs[0];
+                    if (sh == 0) begin
+                        pack_sign <= sum_sign;
+                        /* sum_exp is the true biased exponent of bit 47.
+                         * Pack wants that minus 1. */
+                        pack_exp <= sum_exp - 16'sd1;
+                        pack_sig <= wide_sig(norm_frac, sum_sticky);
+                        state <= ST_PACK;
                     end else begin
-                        shifted = norm_frac;
-                        st = sum_sticky;
+                        sh_left <= sh > 0;
+                        sh_norm <= 1'b1;
+                        sh_rem <= (sh > 0) ? 16'(sh) : 16'(-sh);
+                        sh_sticky <= sum_sticky;
+                        sh_frac <= norm_frac;
+                        sh_exp_adj <= sh;
+                        state <= ST_SHIFT;
                     end
-                    pack_sign <= sum_sign;
-                    /* sum_exp is the true biased exponent of bit 47. Pack wants that minus 1. */
-                    pack_exp <= sum_exp - sh - 16'sd1;
-                    pack_sig <= wide_sig(shifted, st);
-                    state <= ST_PACK;
                 end
             end else if (state == ST_PACK) begin
                 result_q <= pack_rounded[31:0];
@@ -887,6 +922,60 @@ module fpu_frac_cmp (
     output        x_gt_y
 );
     assign x_gt_y = x > y;
+endmodule
+
+/* One 96-bit jam shifter for align and normalize. A variable shift in
+ * those two places, plus the normalize left shift, is three barrels.
+ * Each cycle moves 4 bits, then the last 1..3 one bit at a time, so the
+ * distance never becomes a barrel select. Right shifts jam into sticky.
+ * A right shift of 96 or more collapses to a sticky bit. done is high
+ * when rem_o is zero. */
+(* keep_hierarchy *)
+module fpu_shifter (
+    input  [95:0] frac,
+    input         sticky,
+    input  [15:0] rem,
+    input         left,
+    output [95:0] frac_o,
+    output        sticky_o,
+    output [15:0] rem_o,
+    output        done
+);
+    logic [95:0] nxt;
+    logic        st;
+    logic [15:0] nrem;
+
+    always_comb begin
+        nxt = frac;
+        st = sticky;
+        nrem = rem;
+        if (!left && (rem >= 16'd96)) begin
+            nxt = 96'b0;
+            st = sticky | (|frac);
+            nrem = 16'd0;
+        end else if (rem >= 16'd4) begin
+            if (left) begin
+                nxt = {frac[91:0], 4'b0};
+            end else begin
+                nxt = {4'b0, frac[95:4]};
+                st = sticky | (|frac[3:0]);
+            end
+            nrem = rem - 16'd4;
+        end else if (rem != 16'd0) begin
+            if (left) begin
+                nxt = {frac[94:0], 1'b0};
+            end else begin
+                nxt = {1'b0, frac[95:1]};
+                st = sticky | frac[0];
+            end
+            nrem = rem - 16'd1;
+        end
+    end
+
+    assign frac_o = nxt;
+    assign sticky_o = st;
+    assign rem_o = nrem;
+    assign done = (nrem == 16'd0);
 endmodule
 
 /* Add or subtract the aligned significands, including the sticky borrow. */
