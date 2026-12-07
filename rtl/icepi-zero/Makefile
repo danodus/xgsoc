@@ -30,6 +30,7 @@ SRC = \
   ../spi.v \
   ../riscv/rv32.sv \
   ../video.v \
+  ../fb_expand.sv \
   ../rgb565_to_rgb888.sv \
   ../bram32bit.v \
   ../lattice/ecp5pll.sv \

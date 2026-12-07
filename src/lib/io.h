@@ -25,6 +25,9 @@
 #define MTIMECMP         (BASE_IO + 132)
 #define MTIMECMPH        (BASE_IO + 136)
 #define MSIP             (BASE_IO + 140)
+#define PIXFMT           (BASE_IO + 144)
+/* 256 little-endian RGB565 entries. Indexed scanout uses this table. */
+#define PALETTE          0xE0010000
 
 #define MEM_WRITE(_addr_, _value_) (*((volatile unsigned int *)(_addr_)) = _value_)
 #define MEM_READ(_addr_) *((volatile unsigned int *)(_addr_))

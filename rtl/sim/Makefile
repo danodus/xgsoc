@@ -19,6 +19,7 @@ SRC = bram32bit.v \
 	sdram.v \
 	soc_top.sv \
 	video.v \
+	fb_expand.sv \
 	vqueue.v \
 	rgb565_to_rgb888.sv \
   	rv32.sv \

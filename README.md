@@ -10,7 +10,7 @@ The documentation is available here: https://danodus.github.io/xgsoc/
 - UART (1000000-N-8-1)
 - SDRAM (32MiB shared between CPU and video)
 - Set associative cache (4-way with LRU replacement policy)
-- VGA (60 Hz), 720p (60 Hz) or 1080p (30 Hz) HDMI video output with framebuffer (RGB565). The ZOOM register can show that framebuffer at full size, half size, or quarter size in any video mode
+- VGA (60 Hz), 720p (60 Hz) or 1080p (30 Hz) HDMI video output with an RGB565 framebuffer, or 8-bit, 4-bit, and 1-bit palette modes. The ZOOM register can show that framebuffer at full size, half size, or quarter size in any video mode
 - Graphite 2D/3D graphics accelerator (textured triangles)
 - PS/2 Keyboard
 - PS/2 Mouse
@@ -101,6 +101,8 @@ The following video modes are available:
 By default, the video mode is `vga`.
 
 Write the ZOOM register (`BASE_IO + 128`, `0xE0000080`) to scale the framebuffer in the current mode: `0` native, `1` half width and height, `2` quarter width and height. HDMI timing does not change. `CONFIG` reports the active size after the next vertical blank.
+
+Write `PIXFMT` (`BASE_IO + 144`, `0xE0000090`) to select the scanout format. `0` is RGB565, the reset value. `1`, `2`, and `3` are 8-bit, 4-bit, and 1-bit palette modes. The new format is used after the next vertical blank. The 256-entry RGB565 palette is a memory region at `0xE0010000`.
 
 ## System Simulation
 

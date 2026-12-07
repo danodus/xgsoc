@@ -6,6 +6,7 @@ Address Range            Description
 ======================== ==============
 0x00000000 - 0x002000000 SDRAM (32 MiB)
 0xE0000000 - 0xE000000FF Devices
+0xE0010000 - 0xE00101FF   Palette (256 RGB565 entries)
 0xF0000000 - 0xF00000FFF ROM (4 KiB)
 ======================== ==============
 
@@ -31,6 +32,8 @@ ZOOM                BASE_IO + 128
 MTIMECMP            BASE_IO + 132
 MTIMECMPH           BASE_IO + 136
 MSIP                BASE_IO + 140
+PIXFMT              BASE_IO + 144
+PALETTE             0xE0010000
 ==================  ===============
 
 ``time`` and ``timeh`` are the 64-bit cycle counter. ``MTIP`` is pending while that counter is greater than or equal to the compare value in ``MTIMECMP`` / ``MTIMECMPH``. ``MSIP`` bit 0 is the machine software interrupt. The machine external interrupt is the USB interrupt when the USB host is built. The millisecond counter at ``CLOCK`` is not the interrupt time base.
