@@ -523,7 +523,6 @@ module soc_top #(
     logic [31:0] graphite_vram_addr;
     logic [15:0] graphite_vram_data_in, graphite_vram_data_out;
     logic [31:0] graphite_front_addr;
-    logic graphite_clear;
     logic graphite_swap;
     logic use_graphite_front_addr;
 
@@ -552,7 +551,7 @@ module soc_top #(
         .vsync_i(vga_vsync),
         .swap_o(graphite_swap),
         .front_addr_o(graphite_front_addr),
-        .clear_o(graphite_clear),
+        .clear_o(),
         .zoom_i(zoom_cpu)
     );
 `endif // VIDEO_GRAPHITE
@@ -904,11 +903,9 @@ module soc_top #(
          .cache_write_data(crw && sys_rd_data_valid), // read DDR, write to cache
          .cache_read_data(crw && sys_wr_data_valid),
 `ifdef VIDEO_GRAPHITE
-         .flush(graphite_swap | req_flush_cache),
-         .clear(graphite_clear)
+         .flush(graphite_swap | req_flush_cache)
 `else
-         .flush(req_flush_cache),
-         .clear(1'b0)
+         .flush(req_flush_cache)
 `endif
     );
 

@@ -61,8 +61,7 @@ module cache_controller(
      output reg ddr_rd = 0,
      output reg ddr_wr = 0,
      output reg [17:0] waddr,
-     input flush,
-     input clear
+     input flush
     );
     
     reg flushreq = 1'b0;
@@ -209,11 +208,11 @@ module cache_controller(
                 ddr_rd <= ~r_flush;
                 if(s_lowaddr5) begin
                     ddr_wr <= 1'b0;
-                    if (clear) begin
-                        STATE <= 3'b100;
-                    end else begin
-                        STATE <= 3'b111;
-                    end
+                    /* Always leave a gap before the refill. Jumping straight
+                     * to the read while the burst counter is already wrapped
+                     * ends the read immediately, and the new tag then hits
+                     * on the victim's old data. */
+                    STATE <= 3'b111;
                 end
             end
             3'b111: begin // read cache from ddr

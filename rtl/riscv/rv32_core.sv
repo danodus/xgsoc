@@ -115,7 +115,11 @@ module rv32_core #(
     logic decode_exception;
     logic [3:0] decode_exception_cause;
     logic [4:0] decode_rs1;
+    logic decode_rs1_read;
+    logic decode_rs1_fp;
     logic [4:0] decode_rs2;
+    logic decode_rs2_read;
+    logic decode_rs2_fp;
     logic [4:0] decode_alu_op;
     logic decode_alu_sub_sra;
     logic [1:0] decode_alu_src1;
@@ -255,12 +259,20 @@ module rv32_core #(
         .decode_rd_in(decode_rd),
         .decode_rd_write_in(decode_rd_write),
         .decode_rd_fp_in(decode_rd_fp),
+        .decode_rs1_in(decode_rs1),
+        .decode_rs1_read_in(decode_rs1_read),
+        .decode_rs1_fp_in(decode_rs1_fp),
+        .decode_rs2_in(decode_rs2),
+        .decode_rs2_read_in(decode_rs2_read),
+        .decode_rs2_fp_in(decode_rs2_fp),
 
         .fetch_overwrite_pc_in(fetch_overwrite_pc),
 
         .execute_rd_in(execute_rd),
         .execute_rd_write_in(execute_rd_write),
         .execute_rd_fp_in(execute_rd_fp),
+        .execute_mem_read_in(execute_mem_read),
+        .execute_csr_read_in(execute_csr_read),
         .execute_mem_fence_in(execute_mem_fence),
         .execute_alu_busy_in(execute_alu_busy),
 
@@ -412,7 +424,11 @@ module rv32_core #(
         .exception_out(decode_exception),
         .exception_cause_out(decode_exception_cause),
         .rs1_out(decode_rs1),
+        .rs1_read_out(decode_rs1_read),
+        .rs1_fp_out(decode_rs1_fp),
         .rs2_out(decode_rs2),
+        .rs2_read_out(decode_rs2_read),
+        .rs2_fp_out(decode_rs2_fp),
         .alu_op_out(decode_alu_op),
         .alu_sub_sra_out(decode_alu_sub_sra),
         .alu_src1_out(decode_alu_src1),
@@ -486,7 +502,9 @@ module rv32_core #(
         .exception_in(decode_exception),
         .exception_cause_in(decode_exception_cause),
         .rs1_in(decode_rs1),
+        .rs1_fp_in(decode_rs1_fp),
         .rs2_in(decode_rs2),
+        .rs2_fp_in(decode_rs2_fp),
         .alu_op_in(decode_alu_op),
         .alu_sub_sra_in(decode_alu_sub_sra),
         .alu_src1_in(decode_alu_src1),

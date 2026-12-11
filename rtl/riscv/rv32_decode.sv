@@ -67,7 +67,11 @@ module rv32_decode (
     output logic exception_out,
     output logic [3:0] exception_cause_out,
     output logic [4:0] rs1_out,
+    output logic rs1_read_out,
+    output logic rs1_fp_out,
     output logic [4:0] rs2_out,
+    output logic rs2_read_out,
+    output logic rs2_fp_out,
     output logic [4:0] alu_op_out,
     output logic alu_sub_sra_out,
     output logic [1:0] alu_src1_out,
@@ -296,7 +300,11 @@ module rv32_decode (
                     exception_cause_out <= exception_cause_in;
                 end
                 rs1_out <= rs1;
+                rs1_read_out <= rs1_read;
+                rs1_fp_out <= rs1_fp;
                 rs2_out <= rs2;
+                rs2_read_out <= rs2_read;
+                rs2_fp_out <= rs2_fp;
                 alu_op_out <= alu_op;
                 alu_sub_sra_out <= alu_sub_sra;
                 alu_src1_out <= alu_src1;
@@ -341,6 +349,8 @@ module rv32_decode (
                     rd_write_out <= 0;
                     rd_fp_out <= 0;
                     fpu_en_out <= 0;
+                    rs1_read_out <= 0;
+                    rs2_read_out <= 0;
                     alu_op_out <= `RV32_ALU_OP_ADD_SUB;
                     alu_src1_out <= `RV32_ALU_SRC1_REG;
                     alu_src2_out <= `RV32_ALU_SRC2_REG;
@@ -354,7 +364,11 @@ module rv32_decode (
             valid_out <= 0;
             exception_out <= 0;
             rs1_out <= 0;
+            rs1_read_out <= 0;
+            rs1_fp_out <= 0;
             rs2_out <= 0;
+            rs2_read_out <= 0;
+            rs2_fp_out <= 0;
             alu_op_out <= 0;
             alu_sub_sra_out <= 0;
             alu_src1_out <= 0;

@@ -48,7 +48,9 @@ module rv32_execute #(
     input exception_in,
     input [3:0] exception_cause_in,
     input [4:0] rs1_in,
+    input rs1_fp_in,
     input [4:0] rs2_in,
+    input rs2_fp_in,
     input [4:0] alu_op_in,
     input alu_sub_sra_in,
     input [1:0] alu_src1_in,
@@ -135,18 +137,23 @@ module rv32_execute #(
     generate
         if (BYPASSING) begin
             always_comb begin
-                if (rd_write_out && !mem_flush_in && rd_out == rs1_in && !rd_fp_out && |rs1_in)
+                /* Register numbers are shared by the integer and FP files.
+                 * Forward only into an integer source, and never a load or
+                 * CSR address (that result is the address, not the data). */
+                if (!rs1_fp_in && rd_write_out && !mem_flush_in && !mem_read_out && !csr_read_out &&
+                    rd_out == rs1_in && !rd_fp_out && |rs1_in)
                     rs1_value = result_out;
-                else if (writeback_rd_write_in && !writeback_flush_in && writeback_rd_in == rs1_in &&
-                         !writeback_rd_fp_in && |rs1_in)
+                else if (!rs1_fp_in && writeback_rd_write_in && !writeback_flush_in &&
+                         writeback_rd_in == rs1_in && !writeback_rd_fp_in && |rs1_in)
                     rs1_value = writeback_rd_value_in;
                 else
                     rs1_value = rs1_value_in;
 
-                if (rd_write_out && !mem_flush_in && rd_out == rs2_in && !rd_fp_out && |rs2_in)
+                if (!rs2_fp_in && rd_write_out && !mem_flush_in && !mem_read_out && !csr_read_out &&
+                    rd_out == rs2_in && !rd_fp_out && |rs2_in)
                     rs2_value = result_out;
-                else if (writeback_rd_write_in && !writeback_flush_in && writeback_rd_in == rs2_in &&
-                         !writeback_rd_fp_in && |rs2_in)
+                else if (!rs2_fp_in && writeback_rd_write_in && !writeback_flush_in &&
+                         writeback_rd_in == rs2_in && !writeback_rd_fp_in && |rs2_in)
                     rs2_value = writeback_rd_value_in;
                 else
                     rs2_value = rs2_value_in;

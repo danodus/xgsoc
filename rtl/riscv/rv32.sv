@@ -112,7 +112,9 @@ module rv32 #(
     );
 
     rv32_core #(
-        .RESET_VECTOR(RESET_VEC_ADDR)
+        .RESET_VECTOR(RESET_VEC_ADDR),
+        .BYPASSING(1),
+        .BRANCH_PREDICTION(1)
     ) rv32(
         .clk(clk),
         .ce_i(ce_i),
