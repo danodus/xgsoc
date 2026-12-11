@@ -67,33 +67,14 @@ module rv32 #(
     assign wr_mask_o = mem_write_mask;
     assign data_out_o = mem_write_value;
 
-
-
-    always_ff @(posedge clk) begin
-        if (ce_i) begin
-            if (mem_read || mem_write)
-                sel_o <= 1'b1;
-            if (sel_o) begin
-                sel_o <= 1'b0;
-                mem_ready <= 1'b1;
-            end
-            if (mem_ready)
-                mem_ready <= 1'b0;
-`ifndef SYNTHESIS
-            if (mem_fault)
-                $display("******** MEM FAULT");
-`endif
-        end
-
-        if (reset_i) begin
-            sel_o <= 1'b0;
-            mem_ready <= 1'b0;
-        end
-    end
-/*
-    assign sel_o = mem_read || mem_write;
-    assign mem_ready = ce_i;
-*/
+    /* The request is visible to the cache for this whole cycle. A hit reads
+     * the word on the falling edge, so it is valid at the next rising edge.
+     * ce_i stays low through a miss, which holds the pipeline on this address
+     * until the line has been filled and this same request can complete.
+     * ack_i withholds that edge for slaves whose data is registered (ROM). */
+    assign sel_o = mem_read | mem_write;
+    assign mem_ready = ce_i & ack_i;
+    assign mem_fault = 1'b0;
     logic [63:0] cycle;
     assign cycle_o = cycle;
 

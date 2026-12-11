@@ -304,7 +304,7 @@ module soc_top #(
     wire palette_sel = 1'b0;
     wire [31:0] pal_rdata = 32'b0;
 `endif
-    logic mreq = !ioenb && !pm_sel;
+    wire mreq = !ioenb && !pm_sel;
 
     logic cpu_we, cpu_sel;
     assign rd = cpu_sel && !pm_sel && !cpu_we;
@@ -315,6 +315,19 @@ module soc_top #(
 
     logic pm_sel;
     assign pm_sel = adr[31:28] == 4'hF;
+
+    /* PROM and the palette RAM are posedge memories, so the word is the one
+     * captured for the address that was stable in the previous cycle. Cache
+     * and I/O data are valid at the end of the request cycle. */
+    wire slow_read = cpu_sel && !cpu_we && (pm_sel || palette_sel);
+    logic slow_read_q = 1'b0;
+    always_ff @(posedge clk_cpu) begin
+        if (!rst_n)
+            slow_read_q <= 1'b0;
+        else if (cpu_ce)
+            slow_read_q <= slow_read && !slow_read_q;
+    end
+    wire cpu_ack = slow_read ? slow_read_q : 1'b1;
 
     logic [63:0] cpu_cycle;
     logic [63:0] mtimecmp = 64'hFFFFFFFFFFFFFFFF;
@@ -346,7 +359,7 @@ module soc_top #(
         .wr_mask_o(wmask),
         .data_in_i(pm_sel ? pmout : inbus),
         .data_out_o(outbus),
-        .ack_i(1'b1)
+        .ack_i(cpu_ack)
     );
 
     uart_rx #(.FREQ_HZ(FREQ_HZ), .BAUD_RATE(BAUD_RATE)) uart_rx(.clk(clk_cpu), .rst(rst_n), .RxD(rx_i), .fsel(1'b0), .done(doneRx),

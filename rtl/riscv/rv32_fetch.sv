@@ -96,6 +96,10 @@ module rv32_fetch #(
      * while ce is still high enough for the redirect to retire. */
     logic xfer_hold;
     wire arm_xfer_hold;
+    /* Dout belongs to the address requested last cycle. A redirect (or the
+     * cycle fetch is held for one) must not issue until that request's word
+     * has come back, or the previous master's data is executed. */
+    logic fetch_warm;
 
     assign overwrite_pc_out = overwrite_pc;
     assign redirect = overwrite_pc || trap_in || branch_mispredicted_in;
@@ -151,17 +155,10 @@ module rv32_fetch #(
         end
     end
 
-    /* Dropping instr_read in the cycle a word is accepted stops the bus from
-     * starting another read when the upper halfword is already a whole
-     * instruction. The address must stay with the transaction that produced
-     * instr_ready, so this is only done once that word is valid. */
-    wire hold_upper;
-    assign hold_upper = instr_ready_in && !stall_in && !redirect && !instr_fault_in &&
-                        !branch_predicted_taken && !residue_valid && !pc[1] &&
-                        instr_read_value_in[1:0] != 2'b11 &&
-                        instr_read_value_in[17:16] != 2'b11;
-
-    assign instr_read_out = need_fetch && !hold_upper && !xfer_hold;
+    /* Residue supplies the saved halfword next cycle, so the request stays
+     * high for the whole hit. Gating it on the returned data would loop ready
+     * back into the request. */
+    assign instr_read_out = need_fetch && !xfer_hold;
     assign instr_address_out = fetch_addr;
 
     assign sign = issued_instr[31];
@@ -210,6 +207,7 @@ module rv32_fetch #(
         residue_valid = 1'b0;
         residue = 16'b0;
         xfer_hold = 1'b0;
+        fetch_warm = 1'b0;
     end
 
     always_ff @(posedge clk) begin
@@ -226,8 +224,12 @@ module rv32_fetch #(
                 trap <= 0;
                 pc <= next_pc;
                 residue_valid <= 1'b0;
+                fetch_warm <= 1'b0;
             end else if (xfer_hold) begin
                 /* Park on the jump until its redirect (or an older one) arrives. */
+                fetch_warm <= 1'b0;
+            end else if (!fetch_warm) begin
+                fetch_warm <= instr_read_out;
             end else if (absorb) begin
                 residue <= instr_read_value_in[31:16];
                 residue_valid <= 1'b1;
@@ -287,7 +289,7 @@ module rv32_fetch #(
     `endif
                     end
 
-                    if (flush_in || absorb) begin
+                    if (flush_in || absorb || !fetch_warm) begin
                         valid_out <= 0;
                         exception_out <= 0;
                         branch_predicted_taken_out <= 0;
@@ -302,6 +304,7 @@ module rv32_fetch #(
         if (reset) begin
             overwrite_pc <= 0;
             xfer_hold <= 0;
+            fetch_warm <= 1'b0;
             valid_out <= 0;
             exception_out <= 0;
             branch_predicted_taken_out <= 0;
