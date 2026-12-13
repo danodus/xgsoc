@@ -23,8 +23,8 @@ SRC = \
   pll_main.v \
   ../soc_top.sv \
   ../prom.v \
-  ../cache_controller.v \
-  ../sdram.v \
+  ../cache_controller.sv \
+  ../sdram_controller.sv \
   ../ps2kbd.v \
   ../ps2mouse.v \
   ../usb/phy.v \
@@ -121,8 +121,22 @@ firmware:
 top.json: $(SRC)
 	$(YOSYS) -ql top.log -p 'verilog_defines $(DEFINES) ; read_verilog -sv $(SRC); synth_ecp5 -top $(TOP_MODULE) -json top.json'
 
+# The CPU files are pulled in by `include from rv32.sv, so list them too.
+top.json: $(SRC) $(wildcard ../riscv/*.sv)
+	$(YOSYS) -ql top.log -p 'verilog_defines $(DEFINES) ; read_verilog -sv $(SRC); synth_ecp5 -top $(TOP_MODULE) -json top.json -abc9'
+
+# Placement is seed dependent and the margin is thin (CPU 25 MHz, SDRAM 100 MHz).
+# A fixed seed makes the build reproducible. After any RTL change the seed may
+# need to be swept again: make SEED=<n>, or SEED=random for a random seed.
+SEED ?= random
+ifeq ($(SEED),random)
+  SEED_OPT = --randomize-seed
+else
+  SEED_OPT = --seed $(SEED)
+endif
+
 top.asc: top.json $(PIN_DEF)
-	$(NEXTPNR) -l top_nextpnr.log --$(DEVICE) --package $(PACKAGE) --json top.json --lpf $(PIN_DEF) --textcfg top.asc --randomize-seed --timing-allow-fail
+	$(NEXTPNR) -l top_nextpnr.log --$(DEVICE) --package $(PACKAGE) --json top.json --lpf $(PIN_DEF) --textcfg top.asc $(SEED_OPT) --timing-allow-fail
 
 top.bin: top.asc
 	$(ECPPACK) --compress --input top.asc --bit top.bin

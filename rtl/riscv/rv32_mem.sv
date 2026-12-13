@@ -113,7 +113,6 @@ module rv32_mem (
     /* data out (to data memory bus) */
     output logic [31:0] data_address_out,
     output logic [31:0] data_write_value_out,
-
     /* data out (to timer) */
     output logic [63:0] cycle_out,
 

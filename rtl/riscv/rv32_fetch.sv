@@ -159,7 +159,6 @@ module rv32_fetch #(
      * high for the whole hit. Gating it on the returned data would loop ready
      * back into the request. */
     assign instr_read_out = need_fetch && !xfer_hold;
-    assign instr_address_out = fetch_addr;
 
     assign sign = issued_instr[31];
     assign imm_j = {{12{sign}}, issued_instr[19:12], issued_instr[20],    issued_instr[30:25], issued_instr[24:21], 1'b0};
@@ -200,6 +199,51 @@ module rv32_fetch #(
         else
             next_pc = pc + branch_offset;
     end
+
+    /* On the cycle instr_ready is high, dout belongs to pc and the cache is
+     * accepting another lookup. Drive the word the updated PC will need,
+     * including a predicted branch, while pc still names the word being
+     * consumed. ready and dout are registers, so this mux does not loop back
+     * into the tag compare. A redirect, a miss, or any other stall keeps the
+     * current word's address until the cache is accepting again. */
+    wire bus_wait = instr_read_out && !instr_ready_in;
+    wire held = pcgen_stall_in && !bus_wait;
+    wire accept_word = fetch_warm && instr_ready_in && !redirect && !held && !xfer_hold;
+
+    /* The word the updated PC needs. This is on the critical path (returned
+     * word -> decode -> address -> tag compare), so it avoids chaining two
+     * carries: the sequential candidates are plain increments of pc (ready
+     * early) and only a predicted-taken branch needs the target adder. */
+    wire [29:0] seq_w0 = pc[31:2];
+    wire [29:0] seq_w1 = pc[31:2] + 30'd1;
+    wire [29:0] seq_w2 = pc[31:2] + 30'd2;
+    wire [31:0] branch_target = pc + branch_offset;
+
+    // Word where the instruction after this one starts.
+    wire next_in_same_word = (issued_len == 32'd2) && !pc[1];
+    // The instruction after this one starts at the high halfword; if that
+    // is a 32-bit instruction its second half is in the following word.
+    wire seq_res_valid = (residue_valid && residue[1:0] == 2'b11) ||
+                         (!residue_valid && !pc[1] && instr_read_value_in[1:0] != 2'b11);
+    wire seq_res_32 = seq_res_valid && (instr_read_value_in[17:16] == 2'b11) &&
+                      opcode != 7'b0001111;
+
+    logic [29:0] adv_w;
+    always_comb begin
+        if (absorb)
+            adv_w = (instr_read_value_in[17:16] == 2'b11) ? seq_w1 : seq_w0;
+        else if (arm_xfer_hold)
+            adv_w = seq_w0;
+        else if (branch_predicted_taken)
+            adv_w = branch_target[31:2];
+        else if (next_in_same_word)
+            adv_w = seq_res_32 ? seq_w1 : seq_w0;
+        else
+            adv_w = seq_res_32 ? seq_w2 : seq_w1;
+    end
+    wire [31:0] adv_fetch = {adv_w, 2'b00};
+
+    assign instr_address_out = accept_word ? adv_fetch : fetch_addr;
 
     initial begin
         pc = RESET_VECTOR;

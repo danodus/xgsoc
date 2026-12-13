@@ -48,12 +48,20 @@ module rv32_fpu (
     localparam [3:0] ST_SQRT  = 4'd7;
     localparam [3:0] ST_F2I   = 4'd8;
     localparam [3:0] ST_SHIFT = 4'd9;
+    localparam [3:0] ST_START = 4'd10; // operands registered; classify and start
 
     localparam [2:0] RM_RNE = 3'b000;
     localparam [2:0] RM_RTZ = 3'b001;
     localparam [2:0] RM_RDN = 3'b010;
     localparam [2:0] RM_RUP = 3'b011;
     localparam [2:0] RM_RMM = 3'b100;
+
+    /* wr only captures the operands. The classify/unpack/align work starts on
+     * the next cycle from these registers, so the forwarding muxes in front
+     * of the FPU do not share a cycle with it. */
+    reg [31:2] instr_q;
+    reg [2:0]  frm_q;
+    reg [31:0] rs1_q, rs2_q, rs3_q;
 
     reg isFMADD, isFMSUB, isFNMSUB, isFNMADD;
     reg isFADD, isFSUB, isFMUL, isFDIV, isFSQRT;
@@ -65,30 +73,30 @@ module rv32_fpu (
     reg isFMVXW, isFMVWX;
 
     always_comb begin
-        isFMADD   = (instr[4:2] == 3'b000);
-        isFMSUB   = (instr[4:2] == 3'b001);
-        isFNMSUB  = (instr[4:2] == 3'b010);
-        isFNMADD  = (instr[4:2] == 3'b011);
-        isFADD    = (instr[4] && (instr[31:27] == 5'b00000));
-        isFSUB    = (instr[4] && (instr[31:27] == 5'b00001));
-        isFMUL    = (instr[4] && (instr[31:27] == 5'b00010));
-        isFDIV    = (instr[4] && (instr[31:27] == 5'b00011));
-        isFSQRT   = (instr[4] && (instr[31:27] == 5'b01011));
-        isFSGNJ   = (instr[4] && (instr[31:27] == 5'b00100) && (instr[13:12] == 2'b00));
-        isFSGNJN  = (instr[4] && (instr[31:27] == 5'b00100) && (instr[13:12] == 2'b01));
-        isFSGNJX  = (instr[4] && (instr[31:27] == 5'b00100) && (instr[13:12] == 2'b10));
-        isFMIN    = (instr[4] && (instr[31:27] == 5'b00101) && !instr[12]);
-        isFMAX    = (instr[4] && (instr[31:27] == 5'b00101) &&  instr[12]);
-        isFEQ     = (instr[4] && (instr[31:27] == 5'b10100) && (instr[13:12] == 2'b10));
-        isFLT     = (instr[4] && (instr[31:27] == 5'b10100) && (instr[13:12] == 2'b01));
-        isFLE     = (instr[4] && (instr[31:27] == 5'b10100) && (instr[13:12] == 2'b00));
-        isFCLASS  = (instr[4] && (instr[31:27] == 5'b11100) &&  instr[12]);
-        isFCVTWS  = (instr[4] && (instr[31:27] == 5'b11000) && !instr[20]);
-        isFCVTWUS = (instr[4] && (instr[31:27] == 5'b11000) &&  instr[20]);
-        isFCVTSW  = (instr[4] && (instr[31:27] == 5'b11010) && !instr[20]);
-        isFCVTSWU = (instr[4] && (instr[31:27] == 5'b11010) &&  instr[20]);
-        isFMVXW   = (instr[4] && (instr[31:27] == 5'b11100) && !instr[12]);
-        isFMVWX   = (instr[4] && (instr[31:27] == 5'b11110));
+        isFMADD   = (instr_q[4:2] == 3'b000);
+        isFMSUB   = (instr_q[4:2] == 3'b001);
+        isFNMSUB  = (instr_q[4:2] == 3'b010);
+        isFNMADD  = (instr_q[4:2] == 3'b011);
+        isFADD    = (instr_q[4] && (instr_q[31:27] == 5'b00000));
+        isFSUB    = (instr_q[4] && (instr_q[31:27] == 5'b00001));
+        isFMUL    = (instr_q[4] && (instr_q[31:27] == 5'b00010));
+        isFDIV    = (instr_q[4] && (instr_q[31:27] == 5'b00011));
+        isFSQRT   = (instr_q[4] && (instr_q[31:27] == 5'b01011));
+        isFSGNJ   = (instr_q[4] && (instr_q[31:27] == 5'b00100) && (instr_q[13:12] == 2'b00));
+        isFSGNJN  = (instr_q[4] && (instr_q[31:27] == 5'b00100) && (instr_q[13:12] == 2'b01));
+        isFSGNJX  = (instr_q[4] && (instr_q[31:27] == 5'b00100) && (instr_q[13:12] == 2'b10));
+        isFMIN    = (instr_q[4] && (instr_q[31:27] == 5'b00101) && !instr_q[12]);
+        isFMAX    = (instr_q[4] && (instr_q[31:27] == 5'b00101) &&  instr_q[12]);
+        isFEQ     = (instr_q[4] && (instr_q[31:27] == 5'b10100) && (instr_q[13:12] == 2'b10));
+        isFLT     = (instr_q[4] && (instr_q[31:27] == 5'b10100) && (instr_q[13:12] == 2'b01));
+        isFLE     = (instr_q[4] && (instr_q[31:27] == 5'b10100) && (instr_q[13:12] == 2'b00));
+        isFCLASS  = (instr_q[4] && (instr_q[31:27] == 5'b11100) &&  instr_q[12]);
+        isFCVTWS  = (instr_q[4] && (instr_q[31:27] == 5'b11000) && !instr_q[20]);
+        isFCVTWUS = (instr_q[4] && (instr_q[31:27] == 5'b11000) &&  instr_q[20]);
+        isFCVTSW  = (instr_q[4] && (instr_q[31:27] == 5'b11010) && !instr_q[20]);
+        isFCVTSWU = (instr_q[4] && (instr_q[31:27] == 5'b11010) &&  instr_q[20]);
+        isFMVXW   = (instr_q[4] && (instr_q[31:27] == 5'b11100) && !instr_q[12]);
+        isFMVWX   = (instr_q[4] && (instr_q[31:27] == 5'b11110));
     end
 
     function automatic logic is_snan(input [31:0] v);
@@ -434,7 +442,7 @@ module rv32_fpu (
     assign fflags = flags_q;
     assign fflags_valid = flags_pulse;
 
-    wire [2:0] rm_now = (instr[14:12] == 3'b111) ? frm : instr[14:12];
+    wire [2:0] rm_now = (instr_q[14:12] == 3'b111) ? frm_q : instr_q[14:12];
 
     always_ff @(posedge clk) begin
         if (reset) begin
@@ -447,6 +455,13 @@ module rv32_fpu (
             if (kill) begin
                 state <= ST_IDLE;
             end else if (wr && (state == ST_IDLE)) begin
+                instr_q <= instr;
+                frm_q <= frm;
+                rs1_q <= rs1;
+                rs2_q <= rs2;
+                rs3_q <= rs3;
+                state <= ST_START;
+            end else if (state == ST_START) begin
                 rm_q <= rm_now;
                 fma_pend <= 1'b0;
                 begin : issue
@@ -458,9 +473,9 @@ module rv32_fpu (
                     logic [31:0] res;
                     logic done;
 
-                    unpack(rs1, a_sign, a_exp, a_sig);
-                    unpack(rs2, b_sign, b_exp, b_sig);
-                    unpack(rs3, c_sign, c_exp, c_sig);
+                    unpack(rs1_q, a_sign, a_exp, a_sig);
+                    unpack(rs2_q, b_sign, b_exp, b_sig);
+                    unpack(rs3_q, c_sign, c_exp, c_sig);
                     b_sign_eff = b_sign ^ isFSUB;
                     c_sign_eff = c_sign ^ (isFMSUB | isFNMADD);
                     p_sign = a_sign ^ b_sign ^ (isFNMSUB | isFNMADD);
@@ -469,50 +484,50 @@ module rv32_fpu (
                     res = 32'b0;
 
                     if (isFSGNJ) begin
-                        res = {rs2[31], rs1[30:0]};
+                        res = {rs2_q[31], rs1_q[30:0]};
                     end else if (isFSGNJN) begin
-                        res = {~rs2[31], rs1[30:0]};
+                        res = {~rs2_q[31], rs1_q[30:0]};
                     end else if (isFSGNJX) begin
-                        res = {rs1[31] ^ rs2[31], rs1[30:0]};
+                        res = {rs1_q[31] ^ rs2_q[31], rs1_q[30:0]};
                     end else if (isFMVXW || isFMVWX) begin
-                        res = rs1;
+                        res = rs1_q;
                     end else if (isFCLASS) begin
-                        res = fclass_of(rs1);
+                        res = fclass_of(rs1_q);
                     end else if (isFEQ || isFLT || isFLE) begin
-                        if (is_nan(rs1) || is_nan(rs2)) begin
+                        if (is_nan(rs1_q) || is_nan(rs2_q)) begin
                             res = 32'b0;
                             if (isFEQ)
-                                fl = (is_snan(rs1) || is_snan(rs2)) ? F_NV : 5'b0;
+                                fl = (is_snan(rs1_q) || is_snan(rs2_q)) ? F_NV : 5'b0;
                             else
                                 fl = F_NV;
                         end else if (isFEQ) begin
-                            res = {31'b0, (is_zero(rs1) && is_zero(rs2)) || (rs1 == rs2)};
+                            res = {31'b0, (is_zero(rs1_q) && is_zero(rs2_q)) || (rs1_q == rs2_q)};
                         end else if (isFLT) begin
-                            res = {31'b0, flt_raw(rs1, rs2)};
+                            res = {31'b0, flt_raw(rs1_q, rs2_q)};
                         end else begin
-                            res = {31'b0, flt_raw(rs1, rs2) ||
-                                          ((is_zero(rs1) && is_zero(rs2)) || (rs1 == rs2))};
+                            res = {31'b0, flt_raw(rs1_q, rs2_q) ||
+                                          ((is_zero(rs1_q) && is_zero(rs2_q)) || (rs1_q == rs2_q))};
                         end
                     end else if (isFMIN || isFMAX) begin
-                        if (is_nan(rs1) && is_nan(rs2)) begin
+                        if (is_nan(rs1_q) && is_nan(rs2_q)) begin
                             res = CANON_NAN;
-                            fl = (is_snan(rs1) || is_snan(rs2)) ? F_NV : 5'b0;
-                        end else if (is_nan(rs1)) begin
-                            res = rs2;
-                            fl = is_snan(rs1) ? F_NV : 5'b0;
-                        end else if (is_nan(rs2)) begin
-                            res = rs1;
-                            fl = is_snan(rs2) ? F_NV : 5'b0;
-                        end else if (is_zero(rs1) && is_zero(rs2)) begin
-                            res = isFMIN ? ({31'b0, rs1[31] | rs2[31]} << 31) : 32'b0;
+                            fl = (is_snan(rs1_q) || is_snan(rs2_q)) ? F_NV : 5'b0;
+                        end else if (is_nan(rs1_q)) begin
+                            res = rs2_q;
+                            fl = is_snan(rs1_q) ? F_NV : 5'b0;
+                        end else if (is_nan(rs2_q)) begin
+                            res = rs1_q;
+                            fl = is_snan(rs2_q) ? F_NV : 5'b0;
+                        end else if (is_zero(rs1_q) && is_zero(rs2_q)) begin
+                            res = isFMIN ? ({31'b0, rs1_q[31] | rs2_q[31]} << 31) : 32'b0;
                         end else if (isFMIN) begin
-                            res = flt_raw(rs1, rs2) ? rs1 : rs2;
+                            res = flt_raw(rs1_q, rs2_q) ? rs1_q : rs2_q;
                         end else begin
-                            res = flt_raw(rs2, rs1) ? rs1 : rs2;
+                            res = flt_raw(rs2_q, rs1_q) ? rs1_q : rs2_q;
                         end
                     end else if (isFCVTWS || isFCVTWUS) begin
                         logic [117:0] al;
-                        al = f2i_align(rs1, isFCVTWUS, rm_now);
+                        al = f2i_align(rs1_q, isFCVTWUS, rm_now);
                         if (al[117]) begin
                             fl = al[116:112];
                             res = al[111:80];
@@ -520,18 +535,18 @@ module rv32_fpu (
                             done = 1'b0;
                             f2i_sig <= al[63:0];
                             f2i_inc <= al[79:64];
-                            f2i_sign <= rs1[31];
+                            f2i_sign <= rs1_q[31];
                             f2i_uns <= isFCVTWUS;
                             state <= ST_F2I;
                         end
                     end else if (isFCVTSW || isFCVTSWU) begin
                         logic [48:0] al;
-                        if (rs1 == 0) begin
+                        if (rs1_q == 0) begin
                             res = 32'b0;
-                        end else if (!isFCVTSWU && (rs1 == 32'h80000000)) begin
+                        end else if (!isFCVTSWU && (rs1_q == 32'h80000000)) begin
                             res = 32'hcf000000;
                         end else begin
-                            al = i2f_align(rs1, isFCVTSWU);
+                            al = i2f_align(rs1_q, isFCVTSWU);
                             done = 1'b0;
                             pack_sign <= al[48];
                             pack_exp <= al[47:32];
@@ -539,17 +554,17 @@ module rv32_fpu (
                             state <= ST_PACK;
                         end
                     end else if (isFADD || isFSUB) begin
-                        if (is_snan(rs1) || is_snan(rs2)) begin
+                        if (is_snan(rs1_q) || is_snan(rs2_q)) begin
                             res = CANON_NAN;
                             fl = F_NV;
-                        end else if (is_qnan(rs1) || is_qnan(rs2)) begin
+                        end else if (is_qnan(rs1_q) || is_qnan(rs2_q)) begin
                             res = CANON_NAN;
-                        end else if (is_inf(rs1) && is_inf(rs2) && (a_sign != b_sign_eff)) begin
+                        end else if (is_inf(rs1_q) && is_inf(rs2_q) && (a_sign != b_sign_eff)) begin
                             res = CANON_NAN;
                             fl = F_NV;
-                        end else if (is_inf(rs1)) begin
+                        end else if (is_inf(rs1_q)) begin
                             res = {a_sign, 8'hff, 23'b0};
-                        end else if (is_inf(rs2)) begin
+                        end else if (is_inf(rs2_q)) begin
                             res = {b_sign_eff, 8'hff, 23'b0};
                         end else if ((a_sig == 0) && (b_sig == 0)) begin
                             res = {((a_sign == b_sign_eff) ? b_sign_eff : (rm_now == RM_RDN)), 31'b0};
@@ -565,26 +580,26 @@ module rv32_fpu (
                             state <= ST_ALIGN;
                         end
                     end else if (isFMUL || isFMADD || isFMSUB || isFNMADD || isFNMSUB) begin
-                        if (is_snan(rs1) || is_snan(rs2) ||
-                            ((isFMADD || isFMSUB || isFNMADD || isFNMSUB) && is_snan(rs3))) begin
+                        if (is_snan(rs1_q) || is_snan(rs2_q) ||
+                            ((isFMADD || isFMSUB || isFNMADD || isFNMSUB) && is_snan(rs3_q))) begin
                             res = CANON_NAN;
                             fl = F_NV;
-                        end else if (is_qnan(rs1) || is_qnan(rs2) ||
-                                     ((isFMADD || isFMSUB || isFNMADD || isFNMSUB) && is_qnan(rs3))) begin
+                        end else if (is_qnan(rs1_q) || is_qnan(rs2_q) ||
+                                     ((isFMADD || isFMSUB || isFNMADD || isFNMSUB) && is_qnan(rs3_q))) begin
                             /* 0*inf is invalid even when the addend is a quiet NaN. */
                             if ((isFMADD || isFMSUB || isFNMADD || isFNMSUB) &&
-                                ((is_inf(rs1) && (b_sig == 0) && !is_nan(rs2) && !is_inf(rs2)) ||
-                                 (is_inf(rs2) && (a_sig == 0) && !is_nan(rs1) && !is_inf(rs1))))
+                                ((is_inf(rs1_q) && (b_sig == 0) && !is_nan(rs2_q) && !is_inf(rs2_q)) ||
+                                 (is_inf(rs2_q) && (a_sig == 0) && !is_nan(rs1_q) && !is_inf(rs1_q))))
                                 fl = F_NV;
                             res = CANON_NAN;
-                        end else if (is_inf(rs1) || is_inf(rs2)) begin
-                            if ((is_inf(rs1) && (b_sig == 0) && !is_inf(rs2)) ||
-                                (is_inf(rs2) && (a_sig == 0) && !is_inf(rs1))) begin
+                        end else if (is_inf(rs1_q) || is_inf(rs2_q)) begin
+                            if ((is_inf(rs1_q) && (b_sig == 0) && !is_inf(rs2_q)) ||
+                                (is_inf(rs2_q) && (a_sig == 0) && !is_inf(rs1_q))) begin
                                 res = CANON_NAN;
                                 fl = F_NV;
                             end else if (isFMUL) begin
                                 res = {p_sign, 8'hff, 23'b0};
-                            end else if (is_inf(rs3) && (p_sign != c_sign_eff)) begin
+                            end else if (is_inf(rs3_q) && (p_sign != c_sign_eff)) begin
                                 res = CANON_NAN;
                                 fl = F_NV;
                             end else begin
@@ -594,13 +609,13 @@ module rv32_fpu (
                             res = {p_sign, 31'b0};
                         end else if ((isFMADD || isFMSUB || isFNMADD || isFNMSUB) &&
                                      ((a_sig == 0) || (b_sig == 0))) begin
-                            if (is_inf(rs3))
+                            if (is_inf(rs3_q))
                                 res = {c_sign_eff, 8'hff, 23'b0};
                             else if (c_sig == 0)
                                 res = {((p_sign == c_sign_eff) ? c_sign_eff : (rm_now == RM_RDN)), 31'b0};
                             else
-                                res = {c_sign_eff, rs3[30:0]};
-                        end else if ((isFMADD || isFMSUB || isFNMADD || isFNMSUB) && is_inf(rs3)) begin
+                                res = {c_sign_eff, rs3_q[30:0]};
+                        end else if ((isFMADD || isFMSUB || isFNMADD || isFNMSUB) && is_inf(rs3_q)) begin
                             res = {c_sign_eff, 8'hff, 23'b0};
                         end else begin
                             done = 1'b0;
@@ -619,17 +634,17 @@ module rv32_fpu (
                             sum_sticky <= 1'b0;
                         end
                     end else if (isFDIV) begin
-                        if (is_snan(rs1) || is_snan(rs2)) begin
+                        if (is_snan(rs1_q) || is_snan(rs2_q)) begin
                             res = CANON_NAN;
                             fl = F_NV;
-                        end else if (is_qnan(rs1) || is_qnan(rs2)) begin
+                        end else if (is_qnan(rs1_q) || is_qnan(rs2_q)) begin
                             res = CANON_NAN;
-                        end else if ((is_inf(rs1) && is_inf(rs2)) || ((a_sig == 0) && (b_sig == 0))) begin
+                        end else if ((is_inf(rs1_q) && is_inf(rs2_q)) || ((a_sig == 0) && (b_sig == 0))) begin
                             res = CANON_NAN;
                             fl = F_NV;
-                        end else if (is_inf(rs1)) begin
+                        end else if (is_inf(rs1_q)) begin
                             res = {a_sign ^ b_sign, 8'hff, 23'b0};
-                        end else if (is_inf(rs2)) begin
+                        end else if (is_inf(rs2_q)) begin
                             res = {a_sign ^ b_sign, 31'b0};
                         end else if (b_sig == 0) begin
                             res = {a_sign ^ b_sign, 8'hff, 23'b0};
@@ -652,14 +667,14 @@ module rv32_fpu (
                             state <= ST_DIV;
                         end
                     end else if (isFSQRT) begin
-                        if (is_snan(rs1)) begin
+                        if (is_snan(rs1_q)) begin
                             res = CANON_NAN;
                             fl = F_NV;
-                        end else if (is_qnan(rs1)) begin
+                        end else if (is_qnan(rs1_q)) begin
                             res = CANON_NAN;
-                        end else if (is_zero(rs1)) begin
+                        end else if (is_zero(rs1_q)) begin
                             res = {a_sign, 31'b0};
-                        end else if (is_inf(rs1) && !a_sign) begin
+                        end else if (is_inf(rs1_q) && !a_sign) begin
                             res = {1'b0, 8'hff, 23'b0};
                         end else if (a_sign) begin
                             res = CANON_NAN;

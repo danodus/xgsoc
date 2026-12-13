@@ -234,7 +234,6 @@ module rv32_core #(
 
     /* mem -> writeback data */
     logic [31:0] mem_rd_value;
-
     /* mem -> fetch data */
     logic [31:0] mem_trap_pc;
     logic [31:0] mem_branch_pc;

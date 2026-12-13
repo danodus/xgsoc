@@ -67,11 +67,11 @@ module rv32 #(
     assign wr_mask_o = mem_write_mask;
     assign data_out_o = mem_write_value;
 
-    /* The request is visible to the cache for this whole cycle. A hit reads
-     * the word on the falling edge, so it is valid at the next rising edge.
-     * ce_i stays low through a miss, which holds the pipeline on this address
-     * until the line has been filled and this same request can complete.
-     * ack_i withholds that edge for slaves whose data is registered (ROM). */
+    /* A cache hit returns registered ready and data one cycle after the
+     * address is accepted. The arbiter presents the next request on that
+     * ready cycle, so hits sustain one word per cycle. ce_i stays high
+     * through a miss; ack_i low holds the pipeline on the outstanding
+     * address until ready. Registered slaves (ROM, palette) use the same ack. */
     assign sel_o = mem_read | mem_write;
     assign mem_ready = ce_i & ack_i;
     assign mem_fault = 1'b0;

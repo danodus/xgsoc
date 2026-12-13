@@ -246,9 +246,15 @@ module soc_top #(
     logic [1:0]  MISO = {1'b1, sd_do_i};
     logic [1:0]  SCLK, MOSI;
     logic [1:0]  SS;
-    logic cache_CE;
     logic cpu_ce;
     logic gpu_ce;
+    logic cache_ready;
+    logic cache_accept;
+    logic cache_ctrl_mreq;
+    logic gpu_active;
+    logic cpu_active;
+    // 0 = free, 1 = CPU owns the in-flight lookup, 2 = GPU owns it.
+    logic [1:0] cache_hold = 2'd0;
     logic empty;
     logic qready = 1'b0;
     logic req_flush_cache;
@@ -316,25 +322,70 @@ module soc_top #(
     logic pm_sel;
     assign pm_sel = adr[31:28] == 4'hF;
 
-    /* PROM and the palette RAM are posedge memories, so the word is the one
-     * captured for the address that was stable in the previous cycle. Cache
-     * and I/O data are valid at the end of the request cycle. */
+    /* The PROM and the cache return the word for the address of the previous
+     * cycle, so the data mux must use that cycle's select. Using the live
+     * address makes a combinational loop: the next fetch address is computed
+     * from the word, and the word is chosen by that address. */
+    logic pm_sel_q = 1'b0;
+    always_ff @(posedge clk_cpu)
+        pm_sel_q <= pm_sel;
+
+    /* PROM, the palette, and the cache are posedge memories: the word is the
+     * one captured for the address that was stable in the previous cycle.
+     * I/O data is registered the same way, so its ack is one cycle after the
+     * address. The CPU still holds that address on the ack cycle; a level
+     * would stay high and retire the load or store that follows, with the
+     * I/O register value in place of the memory word. One pulse per access. */
     wire slow_read = cpu_sel && !cpu_we && (pm_sel || palette_sel);
+    wire io_req = cpu_sel && !mreq && !slow_read;
     logic slow_read_q = 1'b0;
+    logic io_ack_q = 1'b0;
+    // Which slave the previous cycle's address belonged to. The select is
+    // registered so the ack that releases the pipeline does not depend on the
+    // address being presented for the next lookup.
+    logic use_cache_ack = 1'b0;
+    logic use_slow_ack = 1'b0;
+    logic use_io_ack = 1'b0;
+    logic cpu_wait = 1'b0;
     always_ff @(posedge clk_cpu) begin
-        if (!rst_n)
+        if (!rst_n) begin
             slow_read_q <= 1'b0;
-        else if (cpu_ce)
-            slow_read_q <= slow_read && !slow_read_q;
+            io_ack_q <= 1'b0;
+            use_cache_ack <= 1'b0;
+            use_slow_ack <= 1'b0;
+            use_io_ack <= 1'b0;
+            cpu_wait <= 1'b0;
+        end else begin
+            if (cpu_ce) begin
+                slow_read_q <= slow_read && !slow_read_q;
+                io_ack_q <= io_req && !io_ack_q;
+            end
+            use_cache_ack <= cpu_active && cache_ctrl_mreq;
+            use_slow_ack <= slow_read;
+            use_io_ack <= io_req;
+            cpu_wait <= mreq && !cpu_active;
+        end
     end
-    wire cpu_ack = slow_read ? slow_read_q : 1'b1;
+    wire cpu_ack = cpu_wait ? 1'b0 :
+                   use_cache_ack ? cache_ready :
+                   use_slow_ack ? slow_read_q :
+                   use_io_ack ? io_ack_q : 1'b0;
+    // Retire cycle of an I/O or palette access. Cache responses keep
+    // use_cache_ack set, so they do not pulse this.
+    wire io_beat = cpu_ack && !use_cache_ack;
 
     logic [63:0] cpu_cycle;
     logic [63:0] mtimecmp = 64'hFFFFFFFFFFFFFFFF;
     logic msip = 1'b0;
     logic usb_intr;
     logic mtip;
-    assign mtip = cpu_cycle >= mtimecmp;
+    // The 64-bit compare is registered: it would otherwise sit at the start of
+    // the interrupt -> trap -> pipeline flush path. The interrupt is one
+    // cycle late, which is not observable.
+    logic mtip_d = 1'b0;
+    always_ff @(posedge clk_cpu)
+        mtip_d <= cpu_cycle >= mtimecmp;
+    assign mtip = mtip_d;
 `ifndef USB
     assign usb_intr = 1'b0;
 `endif
@@ -357,7 +408,7 @@ module soc_top #(
         .addr_o(adr),
         .we_o(cpu_we),
         .wr_mask_o(wmask),
-        .data_in_i(pm_sel ? pmout : inbus),
+        .data_in_i(pm_sel_q ? pmout : inbus),
         .data_out_o(outbus),
         .ack_i(cpu_ack)
     );
@@ -562,7 +613,7 @@ module soc_top #(
     logic pcm_full;
     logic pcm_empty;
     logic [31:0] pcm_rd_data;
-    wire pcm_wr = cpu_ce && wr && io_page && (iowadr == 5'd15) && !pcm_full;
+    wire pcm_wr = cpu_ce && wr && io_page && io_beat && (iowadr == 5'd15) && !pcm_full;
     wire pcm_rd = sample_strobe_i && !pcm_empty;
 
     pcm_fifo pcm_fifo_inst (
@@ -595,8 +646,11 @@ module soc_top #(
     end
 `endif // AUDIO
 
-    assign inbus = palette_sel ? pal_rdata :
-    ~io_page ? (ioenb ? 32'b0 : inbus0) :
+    /* Register-read mux, selected by the address on the bus. It is only
+     * captured into io_rdata_q (below); the CPU never sees it in the same
+     * cycle, which would form a combinational loop with the fetch address. */
+    logic [31:0] io_rdata_d;
+    assign io_rdata_d =
     ((iowadr == 0) ? cnt1 :
         (iowadr == 1) ? {32'b0 } :
         (iowadr == 2) ? {24'b0, dataRx} :
@@ -650,23 +704,41 @@ module soc_top #(
 `endif
         32'd0);
 
+    /* Every CPU response (cache, palette, I/O registers) is the answer for the
+     * address of the previous cycle, like the PROM, and is chosen by selects
+     * registered from that cycle. Nothing here depends on the live address. */
+    logic        palette_sel_q = 1'b0;
+    logic        io_page_q = 1'b0;
+    logic        ioenb_q = 1'b0;
+    logic [31:0] io_rdata_q = 32'b0;
+    always_ff @(posedge clk_cpu) begin
+        palette_sel_q <= palette_sel;
+        io_page_q <= io_page;
+        ioenb_q <= ioenb;
+        io_rdata_q <= io_rdata_d;
+    end
+
+    assign inbus = palette_sel_q ? pal_rdata :
+                   ~io_page_q ? (ioenb_q ? 32'b0 : inbus0) :
+                   io_rdata_q;
+
     assign dataTx = outbus[7:0];
-    assign startTx = wr & io_page & (iowadr == 2);
+    assign startTx = wr & io_page & (iowadr == 2) & io_beat;
     assign limit = (cnt0 == FREQ_HZ / 1000 - 1);
-    assign spiStart = wr & io_page & (iowadr == 4);
+    assign spiStart = wr & io_page & (iowadr == 4) & io_beat;
     assign SS = ~spiCtrl[1:0];  //active low slave select
     assign MOSI[1] = MOSI[0], SCLK[1] = SCLK[0];
 
     always @(posedge clk_cpu) begin
         doneRx <= 1'b0;
-        if (rd & io_page & (iowadr == 2))
+        if (rd & io_page & (iowadr == 2) & io_beat)
             doneRx <= 1'b1;
     end    
 
 `ifdef PS2_KBD
     always @(posedge clk_cpu) begin
         doneKbd <= 1'b0;
-        if (rd & io_page & (iowadr == 6))
+        if (rd & io_page & (iowadr == 6) & io_beat)
             doneKbd <= 1'b1;
     end
 `endif // PS2_KBD
@@ -674,7 +746,7 @@ module soc_top #(
 `ifdef PS2_MOUSE
     always @(posedge clk_cpu) begin
         doneMs <= 1'b0;
-        if (rd & io_page & (iowadr == 12))
+        if (rd & io_page & (iowadr == 12) & io_beat)
             doneMs <= 1'b1;
     end
 `endif // PS2_MOUSE
@@ -712,7 +784,10 @@ module soc_top #(
             graphite_cmd_axis_tvalid <= 1'b0;
 `endif // VIDEO_GRAPHITE
             req_flush_cache <= 1'b0;
-            if(cpu_ce && wr && io_page) begin
+            // Ack low keeps a store on the bus for another cycle. The side
+            // effect belongs to the cycle the CPU retires it, and not to a
+            // cache response that is completing a different access.
+            if(cpu_ce && wr && io_page && io_beat) begin
                 if (iowadr == 1)
                     led_o <= outbus[7:0];
                 else if (iowadr == 5)
@@ -760,6 +835,7 @@ module soc_top #(
     logic [1:0]  sys_cmd_ack;
     logic        crw = 1'b0;
     logic [17:0] waddr;
+    logic [17:0] raddr;
 
     logic [22:0] sys_addr;
 `ifdef VIDEO_FB
@@ -777,28 +853,32 @@ module soc_top #(
 `ifdef VIDEO_FB
             2'b10: sys_addr = {front_vidadr, 3'b000}; // read 32bytes video
 `endif // VIDEO
-            2'b11: sys_addr = {cache_ctrl_adr[24:8], 6'b000000}; // read 256bytes	
+            2'b11: sys_addr = {raddr[16:0], 6'b000000}; // read 256bytes, latched miss line
             default: begin
             end
         endcase
     end
 
-    sdram sdram
+    // Command: 00 idle, 01 write 128 words, 10 read 16 words, 11 read 128 words.
+    sdram_controller sdram
     (
-        .sys_CLK(clk_sdram),				// clock
-        .sys_CMD(cntrl0_user_command_register),					// 00=nop, 01 = write 256 bytes, 10=read 32 bytes, 11=read 256 bytes
-        .sys_ADDR(sys_addr),	// word address
-        .sys_DIN(cntrl0_user_input_data),		// data input
-        .sys_DOUT(sys_DOUT),					// data output
-        .sys_rd_data_valid(sys_rd_data_valid),	// data valid read
-        .sys_wr_data_valid(sys_wr_data_valid),	// data valid write
-        .sys_cmd_ack(sys_cmd_ack),			// command acknowledged
-        
-        .sdr_n_CS_WE_RAS_CAS({sdram_cs_n_o, sdram_we_n_o, sdram_ras_n_o, sdram_cas_n_o}),			// SDRAM #CS, #WE, #RAS, #CAS
-        .sdr_BA(sdram_ba_o),					// SDRAM bank address
-        .sdr_ADDR(sdram_addr_o),				// SDRAM address
-        .sdr_DATA(sdram_data_io),				// SDRAM data
-        .sdr_DQM(sdram_dqm_o)					// SDRAM DQM
+        .clk(clk_sdram),
+        .cmd(cntrl0_user_command_register),
+        .addr(sys_addr),                    // word address
+        .din(cntrl0_user_input_data),
+        .dout(sys_DOUT),
+        .rd_valid(sys_rd_data_valid),
+        .wr_valid(sys_wr_data_valid),
+        .ack(sys_cmd_ack),
+
+        .sdr_cs_n(sdram_cs_n_o),
+        .sdr_ras_n(sdram_ras_n_o),
+        .sdr_cas_n(sdram_cas_n_o),
+        .sdr_we_n(sdram_we_n_o),
+        .sdr_ba(sdram_ba_o),
+        .sdr_a(sdram_addr_o),
+        .sdr_dq(sdram_data_io),
+        .sdr_dqm(sdram_dqm_o)
     );
     
     logic ddr_rd;
@@ -806,60 +886,52 @@ module soc_top #(
 
     logic [31:0] cache_ctrl_adr;
     logic [31:0] cache_ctrl_din;
-    logic cache_ctrl_mreq;
     logic [3:0] cache_ctrl_wmask;
 
 `ifdef VIDEO_GRAPHITE
-    // Cycle-by-cycle Memory Arbiter
-    logic gpu_active;
-    logic cpu_active;
-    logic locked_gpu;
-    logic locked_cpu;
-
+    // The master that was accepted keeps the cache until that lookup's ready.
+    // A new request accepted on the ready cycle (the CPU's next address, or
+    // another GPU word) keeps the same winner. Ready low is a miss: the
+    // address stays put and the other master waits.
     always_ff @(posedge clk_cpu) begin
-        if (~rst_n) begin
-            locked_gpu <= 1'b0;
-            locked_cpu <= 1'b0;
-        end else begin
-            if (gpu_active && !cache_CE)
-                locked_gpu <= 1'b1;
-            else if (cache_CE)
-                locked_gpu <= 1'b0;
-
-            if (cpu_active && !cache_CE)
-                locked_cpu <= 1'b1;
-            else if (cache_CE)
-                locked_cpu <= 1'b0;
-        end
+        if (~rst_n)
+            cache_hold <= 2'd0;
+        else if (cache_accept)
+            cache_hold <= gpu_active ? 2'd2 : 2'd1;
+        else if (cache_ready)
+            cache_hold <= 2'd0;
     end
 
     always_comb begin
-        if (locked_gpu) begin
+        if (cache_hold == 2'd2) begin
             gpu_active = 1'b1;
             cpu_active = 1'b0;
-        end else if (locked_cpu) begin
+        end else if (cache_hold == 2'd1) begin
+            gpu_active = 1'b0;
+            cpu_active = 1'b1;
+        end else if (graphite_vram_sel) begin
+            gpu_active = 1'b1;
+            cpu_active = 1'b0;
+        end else if (mreq) begin
             gpu_active = 1'b0;
             cpu_active = 1'b1;
         end else begin
-            // Free to arbitrate (GPU Priority)
-            if (graphite_vram_sel) begin
-                gpu_active = 1'b1;
-                cpu_active = 1'b0;
-            end else if (mreq) begin
-                gpu_active = 1'b0;
-                cpu_active = 1'b1;
-            end else begin
-                gpu_active = 1'b0;
-                cpu_active = 1'b0;
-            end
+            gpu_active = 1'b0;
+            cpu_active = 1'b0;
         end
     end
-    
-    assign gpu_ce = graphite_vram_sel ? (gpu_active && cache_CE) : 1'b1;
-    assign cpu_ce = mreq ? (cpu_active && cache_CE) : 1'b1;
+
+    // Graphite has no ack pin. This ce is "the ready belongs to the GPU",
+    // so the rasterizer advances on that edge and a hit takes two cycles.
+    assign gpu_ce = graphite_vram_sel ? (gpu_active && cache_ready) : 1'b1;
+    // Miss cycles stay enabled so mcycle counts them. The pipeline waits on ack.
+    assign cpu_ce = 1'b1;
 `else
-    assign cpu_ce = cache_CE;
+    assign gpu_active = 1'b0;
+    assign cpu_active = 1'b1;
+    assign cpu_ce = 1'b1;
     assign gpu_ce = 1'b1;
+    wire _cache_hold_unused = &{1'b0, cache_accept, cache_hold, 1'b0};
 `endif
 
     always_comb begin
@@ -877,9 +949,9 @@ module soc_top #(
             cache_ctrl_adr = adr;
             cache_ctrl_din = outbus;
 `ifdef VIDEO_GRAPHITE
-            cache_ctrl_mreq = cpu_active ? mreq : 1'b0;
+            cache_ctrl_mreq = cpu_active && cpu_sel && mreq;
 `else
-            cache_ctrl_mreq = mreq;
+            cache_ctrl_mreq = cpu_sel && mreq;
 `endif
             cache_ctrl_wmask = wmask & {4{wr}};
         end
@@ -893,12 +965,14 @@ module soc_top #(
          .clk(clk_cpu),
          .mreq(cache_ctrl_mreq), 
          .wmask(cache_ctrl_wmask),
-         .ce(cache_CE), 
+         .ready(cache_ready),
+         .accept(cache_accept), 
          .ddr_din(sys_DOUT), 
          .ddr_dout(cntrl0_user_input_data), 
          .ddr_clk(clk_sdram), 
          .ddr_rd(ddr_rd), 
          .ddr_wr(ddr_wr),
+         .raddr(raddr),
          .waddr(waddr),
          .cache_write_data(crw && sys_rd_data_valid), // read DDR, write to cache
          .cache_read_data(crw && sys_wr_data_valid),
@@ -946,7 +1020,7 @@ module soc_top #(
         .clken_b(1'b1),
         .addr_a(adr[8:2]),
         .addr_b(pal_raddr),
-        .we_a((palette_sel && wr && cpu_ce) ? wmask : 4'b0),
+        .we_a((palette_sel && wr && cpu_ce && io_beat) ? wmask : 4'b0),
         .we_b(4'b0),
         .data_in_a(outbus),
         .data_in_b(32'b0),
