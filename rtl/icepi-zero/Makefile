@@ -4,7 +4,7 @@ NEXTPNR := $(OSS_CAD_SUITE_PATH)nextpnr-ecp5
 OPENFPGALOADER := $(OSS_CAD_SUITE_PATH)openFPGALoader
 
 VIDEO = vga
-CONF = bvgkm
+CONF = bvgkma
 
 # 12 25 45 85
 DEVICE := 25k

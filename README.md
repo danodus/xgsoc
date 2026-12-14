@@ -89,7 +89,7 @@ The PS/2 keyboard and PS/2 mouse must be connected to USB1 and USB2 respectively
 | u          | USB Host              |
 | a          | HDMI PCM audio        |
 
-By default, the configuration is `bvgkm`.
+By default, the configuration is `bvgkma`.
 
 The following video modes are available:
 | Video Mode     | Description        |

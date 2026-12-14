@@ -4,7 +4,7 @@ NEXTPNR := $(OSS_CAD_SUITE_PATH)nextpnr-ecp5
 FUJPROG := $(OSS_CAD_SUITE_PATH)fujprog
 
 VIDEO = vga
-CONF = bvgkm
+CONF = bvgkma
 
 # ******* project, board and chip name *******
 BOARD = ulx3s
