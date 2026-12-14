@@ -38,6 +38,11 @@ module rv32_core #(
     input data_ready_in,
     input data_fault_in,
 
+    /* level-sensitive interrupts */
+    input meip_in,
+    input msip_in,
+    input mtip_in,
+
     /* timer */
     output logic [63:0] cycle_out
 );
@@ -110,7 +115,11 @@ module rv32_core #(
     logic decode_exception;
     logic [3:0] decode_exception_cause;
     logic [4:0] decode_rs1;
+    logic decode_rs1_read;
+    logic decode_rs1_fp;
     logic [4:0] decode_rs2;
+    logic decode_rs2_read;
+    logic decode_rs2_fp;
     logic [4:0] decode_alu_op;
     logic decode_alu_sub_sra;
     logic [1:0] decode_alu_src1;
@@ -187,6 +196,11 @@ module rv32_core #(
     logic [31:0] execute_imm_value;
     logic [11:0] execute_csr;
     logic [31:0] execute_branch_pc;
+    logic [4:0] execute_fflags;
+    logic execute_fflags_valid;
+    logic [2:0] frm;
+    logic [2:0] frm_bypass;
+    logic frm_bypass_en;
 
 `ifdef RISCV_FORMAL
     /* mem -> writeback debug control */
@@ -220,7 +234,6 @@ module rv32_core #(
 
     /* mem -> writeback data */
     logic [31:0] mem_rd_value;
-
     /* mem -> fetch data */
     logic [31:0] mem_trap_pc;
     logic [31:0] mem_branch_pc;
@@ -245,12 +258,20 @@ module rv32_core #(
         .decode_rd_in(decode_rd),
         .decode_rd_write_in(decode_rd_write),
         .decode_rd_fp_in(decode_rd_fp),
+        .decode_rs1_in(decode_rs1),
+        .decode_rs1_read_in(decode_rs1_read),
+        .decode_rs1_fp_in(decode_rs1_fp),
+        .decode_rs2_in(decode_rs2),
+        .decode_rs2_read_in(decode_rs2_read),
+        .decode_rs2_fp_in(decode_rs2_fp),
 
         .fetch_overwrite_pc_in(fetch_overwrite_pc),
 
         .execute_rd_in(execute_rd),
         .execute_rd_write_in(execute_rd_write),
         .execute_rd_fp_in(execute_rd_fp),
+        .execute_mem_read_in(execute_mem_read),
+        .execute_csr_read_in(execute_csr_read),
         .execute_mem_fence_in(execute_mem_fence),
         .execute_alu_busy_in(execute_alu_busy),
 
@@ -402,7 +423,11 @@ module rv32_core #(
         .exception_out(decode_exception),
         .exception_cause_out(decode_exception_cause),
         .rs1_out(decode_rs1),
+        .rs1_read_out(decode_rs1_read),
+        .rs1_fp_out(decode_rs1_fp),
         .rs2_out(decode_rs2),
+        .rs2_read_out(decode_rs2_read),
+        .rs2_fp_out(decode_rs2_fp),
         .alu_op_out(decode_alu_op),
         .alu_sub_sra_out(decode_alu_sub_sra),
         .alu_src1_out(decode_alu_src1),
@@ -466,6 +491,7 @@ module rv32_core #(
         .stall_in(execute_stall),
         .external_stall_in(execute_external_stall),
         .flush_in(execute_flush),
+        .kill_in(mem_trap_unreg || mem_branch_mispredicted),
         .mem_flush_in(mem_flush),
         .writeback_flush_in(writeback_flush),
 
@@ -475,7 +501,9 @@ module rv32_core #(
         .exception_in(decode_exception),
         .exception_cause_in(decode_exception_cause),
         .rs1_in(decode_rs1),
+        .rs1_fp_in(decode_rs1_fp),
         .rs2_in(decode_rs2),
+        .rs2_fp_in(decode_rs2_fp),
         .alu_op_in(decode_alu_op),
         .alu_sub_sra_in(decode_alu_sub_sra),
         .alu_src1_in(decode_alu_src1),
@@ -513,6 +541,9 @@ module rv32_core #(
         .imm_value_in(decode_imm_value),
         .csr_in(decode_csr),
         .instr_fpu_in(decode_instr_fpu),
+        .frm_in(frm),
+        .frm_bypass_in(frm_bypass),
+        .frm_bypass_en_in(frm_bypass_en),
 
         /* data in (from writeback) */
         .writeback_rd_value_in(mem_rd_value),
@@ -548,7 +579,9 @@ module rv32_core #(
         .rs2_value_out(execute_rs2_value),
         .imm_value_out(execute_imm_value),
         .csr_out(execute_csr),
-        .branch_pc_out(execute_branch_pc)
+        .branch_pc_out(execute_branch_pc),
+        .fflags_out(execute_fflags),
+        .fflags_valid_out(execute_fflags_valid)
     );
 
     rv32_mem mem (
@@ -613,7 +646,11 @@ module rv32_core #(
         .rd_fp_in(execute_rd_fp),
 
         /* control in (from memory bus) */
+        .data_ready_in(data_ready_in),
         .data_fault_in(data_fault_in),
+        .meip_in(meip_in),
+        .msip_in(msip_in),
+        .mtip_in(mtip_in),
 
         /* data in */
         .pc_in(execute_pc),
@@ -622,6 +659,8 @@ module rv32_core #(
         .rs2_value_in(execute_rs2_value),
         .imm_value_in(execute_imm_value),
         .csr_in(execute_csr),
+        .fflags_valid_in(execute_fflags_valid),
+        .fflags_in(execute_fflags),
         .branch_pc_in(execute_branch_pc),
 
         /* data in (from memory bus) */
@@ -650,7 +689,11 @@ module rv32_core #(
         .data_write_value_out(data_write_value_out),
 
         /* data out (to timer) */
-        .cycle_out(cycle_out)
+        .cycle_out(cycle_out),
+
+        .frm_out(frm),
+        .frm_bypass_out(frm_bypass),
+        .frm_bypass_en_out(frm_bypass_en)
     );
 
     rv32_writeback writeback (

@@ -15,10 +15,11 @@ SRC = bram32bit.v \
 	ps2kbd.v \
 	ps2mouse.v \
 	spi.v \
-	cache_controller.v \
-	sdram.v \
+	cache_controller.sv \
+	sdram_controller.sv \
 	soc_top.sv \
 	video.v \
+	fb_expand.sv \
 	vqueue.v \
 	rgb565_to_rgb888.sv \
   	rv32.sv \
@@ -29,15 +30,12 @@ SRC = bram32bit.v \
 	reciprocal_lut.v \
 	usb/phy.v \
 	usb/regs.v \
-	usb/sie.v \
-	vdu/vdu.sv \
-	vdu/vdu_vram.sv \
-	vdu/vdu_display_timings.sv
+	usb/sie.v
 
 all: sim
 
 clean:
-	rm -rf obj_dir
+	rm -rf obj_dir obj_tb_sdram
 	rm -f firmware.hex
 	rm -f program.hex
 
@@ -45,12 +43,22 @@ firmware:
 	make -C $(FIRMWARE_DIR)
 	ln -f -s $(FIRMWARE_DIR)/firmware.hex .
 
-sim: top.sv sim_main.cpp $(PROGRAM)
-	$(VERILATOR) -cc --exe $(CFLAGS) $(LDFLAGS) --trace --top-module top -DVIDEO -DVIDEO_FB -DVIDEO_GRAPHITE -DVIDEO_QVGA top.sv sdl_ps2.cpp sim_main.cpp -I.. -I../riscv -I../usb -I../vdu -I../../external/graphite/rtl $(SRC) -Wno-PINMISSING -Wno-WIDTH -Wno-CASEINCOMPLETE -Wno-TIMESCALEMOD -Wno-NULLPORT -Wno-MULTIDRIVEN -Wno-UNOPTFLAT
+sim: top.sv sim_main.cpp sdram_model.h $(PROGRAM)
+	$(VERILATOR) -cc --exe $(CFLAGS) $(LDFLAGS) --trace --top-module top -DVIDEO -DVIDEO_FB -DVIDEO_GRAPHITE top.sv sdl_ps2.cpp sim_main.cpp -I.. -I../riscv -I../usb -I../../external/graphite/rtl $(SRC) -Wno-PINMISSING -Wno-WIDTH -Wno-CASEINCOMPLETE -Wno-TIMESCALEMOD -Wno-NULLPORT -Wno-MULTIDRIVEN -Wno-UNOPTFLAT
 	$(MAKE) -j 4 -C obj_dir -f Vtop.mk
 
 run: firmware sim
 	ln -f -s $(PROGRAM) .
 	obj_dir/Vtop
 
-.PHONY: all clean firmware
+# Randomized test of the SDRAM controller alone (see tb_sdram.cpp).
+test_sdram: ../sdram_controller.sv tb_sdram.cpp sdram_model.h
+	$(VERILATOR) -cc --exe --build -j 4 --top-module sdram_controller -Mdir obj_tb_sdram -CFLAGS "-std=c++17 -O2" -I. ../sdram_controller.sv tb_sdram.cpp -Wno-fatal
+	obj_tb_sdram/Vsdram_controller
+
+# One VGA frame after the cube has painted something, then exit.
+dump: firmware sim
+	ln -f -s $(PROGRAM) .
+	obj_dir/Vtop --headless
+
+.PHONY: all clean firmware sim run dump test_sdram

@@ -44,10 +44,8 @@ module rv32_regs (
                 rs2 <= rs2_in;
             end
 
-            if (!writeback_flush_in && rd_write_in && |rd_in) begin
+            if (!writeback_flush_in && rd_write_in && |rd_in)
                 regs[rd_in] <= rd_value_in;
-                //$display("x%d <- %x", rd_in, rd_value_in);
-            end
         end
     end
 endmodule

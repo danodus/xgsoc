@@ -6,17 +6,17 @@ The documentation is available here: https://danodus.github.io/xgsoc/
 
 # Features
 
-- RISC-V (RV32IMFC)
+- RISC-V (RV32IMFC) with machine-mode timer, software, and external interrupts
 - UART (1000000-N-8-1)
 - SDRAM (32MiB shared between CPU and video)
 - Set associative cache (4-way with LRU replacement policy)
-- QVGA (60 Hz) or VGA (60 Hz) HDMI video output with framebuffer (RGB565)
-- 480p (60 Hz), 720p (60 Hz) or 1080p (30 Hz) video modes (experimental)
+- VGA (60 Hz), 720p (60 Hz) or 1080p (30 Hz) HDMI video output with an RGB565 framebuffer, or 8-bit, 4-bit, and 1-bit palette modes. The ZOOM register can show that framebuffer at full size, half size, or quarter size in any video mode
 - Graphite 2D/3D graphics accelerator (textured triangles)
 - PS/2 Keyboard
 - PS/2 Mouse
 - USB host for keyboard and mouse
 - SD Card with hardware SPI
+- HDMI stereo PCM audio (48 kHz)
 
 # Requirements
 
@@ -87,21 +87,22 @@ The PS/2 keyboard and PS/2 mouse must be connected to USB1 and USB2 respectively
 | k          | PS/2 Keyboard         |
 | m          | PS/2 Mouse            |
 | u          | USB Host              |
+| a          | HDMI PCM audio        |
 
-By default, the configuration is `bvgkm`.
+By default, the configuration is `bvgkma`.
 
 The following video modes are available:
 | Video Mode     | Description        |
 | -------------- | ------------------ |
-| qvga           | 320x240 60Hz       |
 | vga            | 640x480 60Hz       |
-| 480p           | 848x480 60Hz (*)   |
-| 720p           | 1280x720 60Hz (*)  |
-| 1080p          | 1920x1080 30Hz (*) |
-
-(*) Experimental
+| 720p           | 1280x720 60Hz      |
+| 1080p          | 1920x1080 30Hz     |
 
 By default, the video mode is `vga`.
+
+Write the ZOOM register (`BASE_IO + 128`, `0xE0000080`) to scale the framebuffer in the current mode: `0` native, `1` half width and height, `2` quarter width and height. HDMI timing does not change. `CONFIG` reports the active size after the next vertical blank.
+
+Write `PIXFMT` (`BASE_IO + 144`, `0xE0000090`) to select the scanout format. `0` is RGB565, the reset value. `1`, `2`, and `3` are 8-bit, 4-bit, and 1-bit palette modes. The new format is used after the next vertical blank. The 256-entry RGB565 palette is a memory region at `0xE0010000`.
 
 ## System Simulation
 
@@ -132,6 +133,7 @@ The following programs are available:
 | bench_coremark  | Benchmark Coremark                                  | `b`           |
 | write_sd_image  | Write bootable SD card image (see section below)    | `b`           |
 | hello           | Hello world example                                 | `b`           |
+| test_irq        | Machine timer interrupt                             | `b`           |
 | factorial       | Factorial example                                   | `b`           |
 | sinus           | Sinus example                                       | `b`           |
 | forth           | Forth language                                      | `b`           |
@@ -141,6 +143,7 @@ The following programs are available:
 | test_usb        | Test USB host                                       | `bu`          |
 | test_video      | Test video display                                  | `bv`          |
 | test_graphite   | Test graphite subsystem                             | `bvg`         |
+| test_audio      | Stereo PCM tone on HDMI (440 Hz / 880 Hz)           | `bva`         |
 
 # Write Bootable Image
 

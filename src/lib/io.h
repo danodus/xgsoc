@@ -20,6 +20,14 @@
 #define PS2_MOUSE_DATA   (BASE_IO + 48)
 #define PS2_MOUSE_STATUS (BASE_IO + 52)
 #define CONFIG4          (BASE_IO + 56)
+#define PCM              (BASE_IO + 60)
+#define ZOOM             (BASE_IO + 128)
+#define MTIMECMP         (BASE_IO + 132)
+#define MTIMECMPH        (BASE_IO + 136)
+#define MSIP             (BASE_IO + 140)
+#define PIXFMT           (BASE_IO + 144)
+/* 256 little-endian RGB565 entries. Indexed scanout uses this table. */
+#define PALETTE          0xE0010000
 
 #define MEM_WRITE(_addr_, _value_) (*((volatile unsigned int *)(_addr_)) = _value_)
 #define MEM_READ(_addr_) *((volatile unsigned int *)(_addr_))

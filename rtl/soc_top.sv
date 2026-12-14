@@ -38,6 +38,15 @@ module soc_top #(
     input  wire logic        clk_usb,
 `ifdef VIDEO
     input  wire logic        clk_pixel,
+`ifdef HDMI
+    input  wire logic [11:0] beam_x_i,
+    input  wire logic [11:0] beam_y_i,
+`endif // HDMI
+`ifdef AUDIO
+    input  wire logic        sample_strobe_i,
+    output      logic [15:0] audio_l_o,
+    output      logic [15:0] audio_r_o,
+`endif // AUDIO
 `endif // VIDEO
     input  wire logic        reset_i,
     // UART
@@ -104,8 +113,15 @@ module soc_top #(
     // 12 PS2 mouse data / --
     // 13 PS2 mouse status / --
     // 14 hw configuration / --
+    // 15 PCM sample / PCM status
+    // 32 zoom / zoom ([1:0]: 0 native, 1 half, 2 quarter)
+    // 33 mtimecmp[31:0] / mtimecmp[31:0]
+    // 34 mtimecmp[63:32] / mtimecmp[63:32]
+    // 35 msip / msip (bit 0). time/timeh CSRs are mtime. MTIP is mtime >= mtimecmp.
+    // 36 pixfmt / pixfmt ([1:0]: 0 RGB565, 1 8bpp, 2 4bpp, 3 1bpp). Latched at vertical blank.
+    // Palette RAM is 256 RGB565 halfwords at 0xE0010000, not in this register file.
 
-    logic is_simulation, is_graphite_avail, is_usb_avail, is_ps2_mouse_avail, is_ps2_kbd_avail, is_video_avail;
+    logic is_simulation, is_graphite_avail, is_usb_avail, is_ps2_mouse_avail, is_ps2_kbd_avail, is_video_avail, is_audio_avail;
 `ifndef SYNTHESIS
     assign is_simulation = 1;
 `else
@@ -136,14 +152,14 @@ module soc_top #(
 `else
     assign is_video_avail = 0;
 `endif
+`ifdef AUDIO
+    assign is_audio_avail = 1;
+`else
+    assign is_audio_avail = 0;
+`endif
 
 `ifdef VIDEO_FB    
-`ifdef VIDEO_480P
-    localparam H_RES = 848;
-    localparam V_RES = 480;
-    localparam H_POL = 1;
-    localparam V_POL = 1;
-`elsif VIDEO_720P
+`ifdef VIDEO_720P
     localparam H_RES = 1280;
     localparam V_RES = 720;
     localparam H_POL = 1;
@@ -153,15 +169,11 @@ module soc_top #(
     localparam V_RES = 1080;
     localparam H_POL = 1;
     localparam V_POL = 1;
-`else // VGA/QVGA
+`else // VGA
     localparam H_RES = 640;
     localparam V_RES = 480;
     localparam H_POL = 0;
     localparam V_POL = 0;
-`ifdef VIDEO_QVGA
-`define ZOOM
-`endif // VIDEO_QVGA
-
 `endif
 `endif // VIDEO
 
@@ -172,6 +184,50 @@ module soc_top #(
     logic de;
     logic [15:0] RGB565;
     logic [23:0] RGB888;
+    // zoom_req is the CPU write (0 native, 1 half, 2 quarter). zoom_active
+    // is what scanout is using, copied at the next vertical blank.
+    logic [1:0]     zoom_req = 2'd0;
+    logic [1:0]     zoom_sdram_meta = 2'd0, zoom_sdram = 2'd0;
+    logic [1:0]     zoom_active = 2'd0;
+    logic [1:0]     zoom_cpu_meta = 2'd0, zoom_cpu = 2'd0;
+    logic [1:0]     zoom_pix_meta = 2'd0, zoom_pix = 2'd0;
+    // pixfmt_req is the CPU write. pixfmt_active is what scanout is using,
+    // copied with zoom at the next vertical blank. burst_fmt is the format of
+    // the read already handed to the SDRAM, so its beats are not reinterpreted
+    // when the blank switches the mode.
+    logic [1:0]     pixfmt_req = 2'd0;
+    logic [1:0]     pixfmt_sdram_meta = 2'd0, pixfmt_sdram = 2'd0;
+    logic [1:0]     pixfmt_active = 2'd0;
+    logic [1:0]     burst_fmt = 2'd0;
+    // Indexed bursts in flight. Two may overlap: one expanding, one still
+    // being read from SDRAM. RGB565 leaves this at 0 and is not held.
+    logic [1:0]     vid_inflight = 2'd0;
+    logic [1:0]     vid_inflight_next;
+    logic           line_start_hold = 1'b0;
+    // While the FIFO is low, a cache line must not start between video
+    // bursts. An indexed burst takes longer to expand than it takes to read,
+    // and a 256-byte cache op in that gap underruns 720p.
+    wire            vid_block = (vid_inflight >= 2'd2)
+        || ((vid_inflight != 2'd0) && (pixfmt_active != burst_fmt));
+    wire [15:0]     fb_hres = (zoom_cpu == 2'd2) ? 16'(H_RES/4) :
+                              (zoom_cpu == 2'd1) ? 16'(H_RES/2) : 16'(H_RES);
+    wire [15:0]     fb_vres = (zoom_cpu == 2'd2) ? 16'(V_RES/4) :
+                              (zoom_cpu == 2'd1) ? 16'(V_RES/2) : 16'(V_RES);
+
+    always_ff @(posedge clk_sdram) begin
+        zoom_sdram_meta <= zoom_req;
+        zoom_sdram <= zoom_sdram_meta;
+        pixfmt_sdram_meta <= pixfmt_req;
+        pixfmt_sdram <= pixfmt_sdram_meta;
+    end
+    always_ff @(posedge clk_cpu) begin
+        zoom_cpu_meta <= zoom_active;
+        zoom_cpu <= zoom_cpu_meta;
+    end
+    always_ff @(posedge clk_pixel) begin
+        zoom_pix_meta <= zoom_active;
+        zoom_pix <= zoom_pix_meta;
+    end
 
     assign vga_r_o = RGB888[23:16];
     assign vga_g_o = RGB888[15:8];
@@ -190,9 +246,15 @@ module soc_top #(
     logic [1:0]  MISO = {1'b1, sd_do_i};
     logic [1:0]  SCLK, MOSI;
     logic [1:0]  SS;
-    logic cache_CE;
     logic cpu_ce;
     logic gpu_ce;
+    logic cache_ready;
+    logic cache_accept;
+    logic cache_ctrl_mreq;
+    logic gpu_active;
+    logic cpu_active;
+    // 0 = free, 1 = CPU owns the in-flight lookup, 2 = GPU owns it.
+    logic [1:0] cache_hold = 2'd0;
     logic empty;
     logic qready = 1'b0;
     logic req_flush_cache;
@@ -202,7 +264,7 @@ module soc_top #(
     assign sd_cs_n_o = SS[0];
 
     logic [31:0] adr;
-    logic [4:0]  iowadr; // word address
+    logic [5:0]  iowadr; // word address
     logic [31:0] inbus, inbus0;  // data to RISC core
     logic [31:0] inbusvid;
     logic [31:0] outbus;  // data from RISC core
@@ -233,13 +295,26 @@ module soc_top #(
     logic [3:0] spiCtrl;
     logic [19:0] vidadr = 0;
 
-    assign iowadr = adr[6:2];
+    assign iowadr = adr[7:2];
     assign ioenb = (adr[31:28] == 4'hE);
-    logic mreq = !ioenb && !pm_sel && !vdu_sel;
+    // Devices occupy the documented 256-byte page. The rest of 0xE....... is
+    // not SDRAM; the palette window below has its own select so it cannot
+    // alias LED, UART, or the other registers through adr[7:2].
+    wire io_page = (adr[31:8] == 24'hE00000);
+`ifdef VIDEO_FB
+    wire palette_sel = (adr[31:9] == 23'h700080);
+    logic [31:0] pal_rdata;
+    logic [31:0] pal_scan;
+    logic [6:0]  pal_raddr;
+`else
+    wire palette_sel = 1'b0;
+    wire [31:0] pal_rdata = 32'b0;
+`endif
+    wire mreq = !ioenb && !pm_sel;
 
     logic cpu_we, cpu_sel;
-    assign rd = cpu_sel && !pm_sel && !vdu_sel && !cpu_we;
-    assign wr = cpu_sel && !pm_sel && !vdu_sel && cpu_we;
+    assign rd = cpu_sel && !pm_sel && !cpu_we;
+    assign wr = cpu_sel && !pm_sel && cpu_we;
 
     logic [31:0] pmout;
     prom prom(.adr(adr[11:2]), .data(pmout), .clk(clk_cpu), .ce(cpu_ce));
@@ -247,8 +322,73 @@ module soc_top #(
     logic pm_sel;
     assign pm_sel = adr[31:28] == 4'hF;
 
-    logic vdu_sel;
-    assign vdu_sel = adr[31:28] == 4'h1;
+    /* The PROM and the cache return the word for the address of the previous
+     * cycle, so the data mux must use that cycle's select. Using the live
+     * address makes a combinational loop: the next fetch address is computed
+     * from the word, and the word is chosen by that address. */
+    logic pm_sel_q = 1'b0;
+    always_ff @(posedge clk_cpu)
+        pm_sel_q <= pm_sel;
+
+    /* PROM, the palette, and the cache are posedge memories: the word is the
+     * one captured for the address that was stable in the previous cycle.
+     * I/O data is registered the same way, so its ack is one cycle after the
+     * address. The CPU still holds that address on the ack cycle; a level
+     * would stay high and retire the load or store that follows, with the
+     * I/O register value in place of the memory word. One pulse per access. */
+    wire slow_read = cpu_sel && !cpu_we && (pm_sel || palette_sel);
+    wire io_req = cpu_sel && !mreq && !slow_read;
+    logic slow_read_q = 1'b0;
+    logic io_ack_q = 1'b0;
+    // Which slave the previous cycle's address belonged to. The select is
+    // registered so the ack that releases the pipeline does not depend on the
+    // address being presented for the next lookup.
+    logic use_cache_ack = 1'b0;
+    logic use_slow_ack = 1'b0;
+    logic use_io_ack = 1'b0;
+    logic cpu_wait = 1'b0;
+    always_ff @(posedge clk_cpu) begin
+        if (!rst_n) begin
+            slow_read_q <= 1'b0;
+            io_ack_q <= 1'b0;
+            use_cache_ack <= 1'b0;
+            use_slow_ack <= 1'b0;
+            use_io_ack <= 1'b0;
+            cpu_wait <= 1'b0;
+        end else begin
+            if (cpu_ce) begin
+                slow_read_q <= slow_read && !slow_read_q;
+                io_ack_q <= io_req && !io_ack_q;
+            end
+            use_cache_ack <= cpu_active && cache_ctrl_mreq;
+            use_slow_ack <= slow_read;
+            use_io_ack <= io_req;
+            cpu_wait <= mreq && !cpu_active;
+        end
+    end
+    wire cpu_ack = cpu_wait ? 1'b0 :
+                   use_cache_ack ? cache_ready :
+                   use_slow_ack ? slow_read_q :
+                   use_io_ack ? io_ack_q : 1'b0;
+    // Retire cycle of an I/O or palette access. Cache responses keep
+    // use_cache_ack set, so they do not pulse this.
+    wire io_beat = cpu_ack && !use_cache_ack;
+
+    logic [63:0] cpu_cycle;
+    logic [63:0] mtimecmp = 64'hFFFFFFFFFFFFFFFF;
+    logic msip = 1'b0;
+    logic usb_intr;
+    logic mtip;
+    // The 64-bit compare is registered: it would otherwise sit at the start of
+    // the interrupt -> trap -> pipeline flush path. The interrupt is one
+    // cycle late, which is not observable.
+    logic mtip_d = 1'b0;
+    always_ff @(posedge clk_cpu)
+        mtip_d <= cpu_cycle >= mtimecmp;
+    assign mtip = mtip_d;
+`ifndef USB
+    assign usb_intr = 1'b0;
+`endif
 
     rv32 #(
         .RESET_VEC_ADDR(32'hF0000000)
@@ -257,18 +397,20 @@ module soc_top #(
         .reset_i(~rst_n),
         .ce_i(cpu_ce),
 
-        // interrupts (2)
-        .irq_i(2'b00),
+        // irq_i[0] external, irq_i[1] software
+        .irq_i({msip, usb_intr}),
+        .mtip_i(mtip),
         .eoi_o(),
+        .cycle_o(cpu_cycle),
 
         // memory
         .sel_o(cpu_sel),
         .addr_o(adr),
         .we_o(cpu_we),
         .wr_mask_o(wmask),
-        .data_in_i(pm_sel ? pmout : inbus),
+        .data_in_i(pm_sel_q ? pmout : inbus),
         .data_out_o(outbus),
-        .ack_i(1'b1)
+        .ack_i(cpu_ack)
     );
 
     uart_rx #(.FREQ_HZ(FREQ_HZ), .BAUD_RATE(BAUD_RATE)) uart_rx(.clk(clk_cpu), .rst(rst_n), .RxD(rx_i), .fsel(1'b0), .done(doneRx),
@@ -284,15 +426,7 @@ module soc_top #(
     video #(
         .H_RES(H_RES),  // horizontal resolution (pixels)
         .V_RES(V_RES),  // vertical resolution (lines)
-`ifdef VIDEO_480P
-        .CORDW(11),   // signed coordinate width (bits)
-        .H_FP(16),    // horizontal front porch
-        .H_SYNC(112), // horizontal sync
-        .H_BP(112),   // horizontal back porch
-        .V_FP(6),     // vertical front porch
-        .V_SYNC(8),   // vertical sync
-        .V_BP(23)     // vertical back porch
-`elsif VIDEO_720P
+`ifdef VIDEO_720P
         .CORDW(11),   // signed coordinate width (bits)
         .H_FP(110),   // horizontal front porch
         .H_SYNC(40),  // horizontal sync
@@ -318,7 +452,17 @@ module soc_top #(
         .V_BP(33)     // vertical back porch
 `endif
     )video(.clk(clk_cpu), .ce(qready), .pclk(clk_pixel), .req(dspreq),
-    .viddata(inbusvid), .de(de), .RGB(RGB565), .hsync(vga_hsync), .vsync(vga_vsync));
+    .viddata(inbusvid),
+`ifdef HDMI
+`ifdef VIDEO_1080P
+    .cx(beam_x_i), .cy(beam_y_i),
+`else
+    .cx(beam_x_i[10:0]), .cy(beam_y_i[10:0]),
+`endif
+    .vid_ready(!empty),
+`endif // HDMI
+    .zoom(zoom_pix),
+    .de(de), .RGB(RGB565), .hsync(vga_hsync), .vsync(vga_vsync));
 `endif // VIDEO
 
 `ifdef PS2_KBD
@@ -389,13 +533,13 @@ module soc_top #(
         .rst_usb_i(rst_usb),
         .led_o(),
 
-        .m_sel(ioenb & adr[6]),
+        .m_sel(io_page & adr[6]),
         .m_addr(adr[5:2]),
         .m_data_i(outbus),
         .m_data_o(sie_di),
         .m_rd(rd),
         .m_wr(wr),
-        .m_intr_o(),
+        .m_intr_o(usb_intr),
 
         .utmi_data_in_i(utmi_data_in),
         .utmi_rxvalid_i(utmi_rxvalid),
@@ -416,7 +560,7 @@ module soc_top #(
 `endif // USB
 
 `ifdef VIDEO_FB
-    logic [31:0]    fb_addr;     
+    logic [31:0]    fb_addr;
 
 `ifdef VIDEO_GRAPHITE
     // Graphite
@@ -430,19 +574,13 @@ module soc_top #(
     logic [31:0] graphite_vram_addr;
     logic [15:0] graphite_vram_data_in, graphite_vram_data_out;
     logic [31:0] graphite_front_addr;
-    logic graphite_clear;
     logic graphite_swap;
     logic use_graphite_front_addr;
 
     graphite #(
         .FB_ADDRESS(DEFAULT_FB_ADDRESS >> 'd1),
-    `ifdef ZOOM
-        .FB_WIDTH(H_RES/2),
-        .FB_HEIGHT(V_RES/2)
-    `else
         .FB_WIDTH(H_RES),
         .FB_HEIGHT(V_RES)
-    `endif
     ) graphite(
         .clk(clk_cpu),
         .reset_i(~rst_n),
@@ -464,43 +602,55 @@ module soc_top #(
         .vsync_i(vga_vsync),
         .swap_o(graphite_swap),
         .front_addr_o(graphite_front_addr),
-        .clear_o(graphite_clear)
+        .clear_o(),
+        .zoom_i(zoom_cpu)
     );
 `endif // VIDEO_GRAPHITE
 
 `endif // VIDEO_FB
 
+`ifdef AUDIO
+    logic pcm_full;
+    logic pcm_empty;
+    logic [31:0] pcm_rd_data;
+    wire pcm_wr = cpu_ce && wr && io_page && io_beat && (iowadr == 5'd15) && !pcm_full;
+    wire pcm_rd = sample_strobe_i && !pcm_empty;
 
-`ifdef VIDEO_VDU
-
-    logic vdu_de;
-
-    vdu vdu(
-        .clk(clk_cpu),
-        .reset_i(~rst_n),
-
-        .sel_i(vdu_sel),
-        .wr_en_i(cpu_we),
-        .wr_mask_i(wmask),
-        .address_in_i(adr[17:2]),
-        .data_in_i(outbus),
-        .data_out_o(),
-        .ack_o(),
-
-        .vga_hsync_o(vga_hsync_o),
-        .vga_vsync_o(vga_vsync_o),
-        .vga_r_o(vga_r_o),
-        .vga_g_o(vga_g_o),
-        .vga_b_o(vga_b_o),
-        .vga_de_o(vdu_de)
+    pcm_fifo pcm_fifo_inst (
+        .clk_wr(clk_cpu),
+        .clk_rd(clk_pixel),
+        .rst_n(rst_n),
+        .wr_en(pcm_wr),
+        .wr_data(outbus),
+        .full(pcm_full),
+        .rd_en(pcm_rd),
+        .rd_data(pcm_rd_data),
+        .empty(pcm_empty)
     );
 
-    assign vga_blank_o = ~vdu_de;
+    // sample_strobe captures the sample already on audio_* (same edge as hdmi).
+    // Load the following sample, or silence when the FIFO is empty.
+    always_ff @(posedge clk_pixel or negedge rst_n) begin
+        if (!rst_n) begin
+            audio_l_o <= 16'd0;
+            audio_r_o <= 16'd0;
+        end else if (sample_strobe_i) begin
+            if (!pcm_empty) begin
+                audio_l_o <= pcm_rd_data[15:0];
+                audio_r_o <= pcm_rd_data[31:16];
+            end else begin
+                audio_l_o <= 16'd0;
+                audio_r_o <= 16'd0;
+            end
+        end
+    end
+`endif // AUDIO
 
-`endif // VIDEO_VDU
-
-
-    assign inbus = ~ioenb ? inbus0 :
+    /* Register-read mux, selected by the address on the bus. It is only
+     * captured into io_rdata_q (below); the CPU never sees it in the same
+     * cycle, which would form a combinational loop with the fetch address. */
+    logic [31:0] io_rdata_d;
+    assign io_rdata_d =
     ((iowadr == 0) ? cnt1 :
         (iowadr == 1) ? {32'b0 } :
         (iowadr == 2) ? {24'b0, dataRx} :
@@ -520,11 +670,7 @@ module soc_top #(
 `else
         (iowadr == 8) ? {32'b0} :
 `endif
-`ifdef ZOOM
-        (iowadr == 9) ? {16'(H_RES/2), 16'(V_RES/2)} :
-`else // ZOOM
-        (iowadr == 9) ? {16'(H_RES), 16'(V_RES)} :
-`endif // ZOOM
+        (iowadr == 9) ? {fb_hres, fb_vres} :
         (iowadr == 10) ? fb_addr :
         (iowadr == 11) ? {31'b0, vga_vsync} :
 `else // VIDEO
@@ -540,29 +686,59 @@ module soc_top #(
         (iowadr == 12) ? {32'b0} :
         (iowadr == 13) ? {32'b0} :
 `endif // PS2_MOUSE
-        (iowadr == 14) ? {is_simulation, 26'b0, is_graphite_avail, is_usb_avail, is_ps2_mouse_avail, is_ps2_kbd_avail, is_video_avail} :
+`ifdef AUDIO
+        (iowadr == 15) ? {31'b0, ~pcm_full} :
+`endif // AUDIO
+        (iowadr == 14) ? {is_simulation, 25'b0, is_audio_avail, is_graphite_avail, is_usb_avail, is_ps2_mouse_avail, is_ps2_kbd_avail, is_video_avail} :
 `ifdef USB
         (iowadr >= 16 && iowadr < 32) ? sie_di :
 `endif // USB
+`ifdef VIDEO_FB
+        (iowadr == 6'd32) ? {30'b0, zoom_req} :
+`endif // VIDEO_FB
+        (iowadr == 6'd33) ? mtimecmp[31:0] :
+        (iowadr == 6'd34) ? mtimecmp[63:32] :
+        (iowadr == 6'd35) ? {31'b0, msip} :
+`ifdef VIDEO_FB
+        (iowadr == 6'd36) ? {30'b0, pixfmt_req} :
+`endif
         32'd0);
 
+    /* Every CPU response (cache, palette, I/O registers) is the answer for the
+     * address of the previous cycle, like the PROM, and is chosen by selects
+     * registered from that cycle. Nothing here depends on the live address. */
+    logic        palette_sel_q = 1'b0;
+    logic        io_page_q = 1'b0;
+    logic        ioenb_q = 1'b0;
+    logic [31:0] io_rdata_q = 32'b0;
+    always_ff @(posedge clk_cpu) begin
+        palette_sel_q <= palette_sel;
+        io_page_q <= io_page;
+        ioenb_q <= ioenb;
+        io_rdata_q <= io_rdata_d;
+    end
+
+    assign inbus = palette_sel_q ? pal_rdata :
+                   ~io_page_q ? (ioenb_q ? 32'b0 : inbus0) :
+                   io_rdata_q;
+
     assign dataTx = outbus[7:0];
-    assign startTx = wr & ioenb & (iowadr == 2);
+    assign startTx = wr & io_page & (iowadr == 2) & io_beat;
     assign limit = (cnt0 == FREQ_HZ / 1000 - 1);
-    assign spiStart = wr & ioenb & (iowadr == 4);
+    assign spiStart = wr & io_page & (iowadr == 4) & io_beat;
     assign SS = ~spiCtrl[1:0];  //active low slave select
     assign MOSI[1] = MOSI[0], SCLK[1] = SCLK[0];
 
     always @(posedge clk_cpu) begin
         doneRx <= 1'b0;
-        if (rd & ioenb & (iowadr == 2))
+        if (rd & io_page & (iowadr == 2) & io_beat)
             doneRx <= 1'b1;
     end    
 
 `ifdef PS2_KBD
     always @(posedge clk_cpu) begin
         doneKbd <= 1'b0;
-        if (rd & ioenb & (iowadr == 6))
+        if (rd & io_page & (iowadr == 6) & io_beat)
             doneKbd <= 1'b1;
     end
 `endif // PS2_KBD
@@ -570,7 +746,7 @@ module soc_top #(
 `ifdef PS2_MOUSE
     always @(posedge clk_cpu) begin
         doneMs <= 1'b0;
-        if (rd & ioenb & (iowadr == 12))
+        if (rd & io_page & (iowadr == 12) & io_beat)
             doneMs <= 1'b1;
     end
 `endif // PS2_MOUSE
@@ -591,8 +767,12 @@ module soc_top #(
         if (~rst_n) begin
             led_o <= 8'd0;
             spiCtrl <= 4'd0;
+            mtimecmp <= 64'hFFFFFFFFFFFFFFFF;
+            msip <= 1'b0;
 `ifdef VIDEO_FB
             fb_addr <= DEFAULT_FB_ADDRESS;
+            zoom_req <= 2'd0;
+            pixfmt_req <= 2'd0;
 `ifdef VIDEO_GRAPHITE
             graphite_cmd_axis_tvalid <= 1'b0;
             use_graphite_front_addr <= 1'b0;
@@ -604,7 +784,10 @@ module soc_top #(
             graphite_cmd_axis_tvalid <= 1'b0;
 `endif // VIDEO_GRAPHITE
             req_flush_cache <= 1'b0;
-            if(cpu_ce && wr && ioenb) begin
+            // Ack low keeps a store on the bus for another cycle. The side
+            // effect belongs to the cycle the CPU retires it, and not to a
+            // cache response that is completing a different access.
+            if(cpu_ce && wr && io_page && io_beat) begin
                 if (iowadr == 1)
                     led_o <= outbus[7:0];
                 else if (iowadr == 5)
@@ -627,7 +810,19 @@ module soc_top #(
                     use_graphite_front_addr <= 1'b0;
 `endif // VIDEO_GRAPHITE
                 end
+                else if (iowadr == 6'd32) begin
+                    if (outbus[1:0] <= 2'd2)
+                        zoom_req <= outbus[1:0];
+                end
+                else if (iowadr == 6'd36)
+                    pixfmt_req <= outbus[1:0];
 `endif // VIDEO
+                else if (iowadr == 6'd33)
+                    mtimecmp[31:0] <= outbus;
+                else if (iowadr == 6'd34)
+                    mtimecmp[63:32] <= outbus;
+                else if (iowadr == 6'd35)
+                    msip <= outbus[0];
             end
         end
     end
@@ -640,6 +835,7 @@ module soc_top #(
     logic [1:0]  sys_cmd_ack;
     logic        crw = 1'b0;
     logic [17:0] waddr;
+    logic [17:0] raddr;
 
     logic [22:0] sys_addr;
 `ifdef VIDEO_FB
@@ -657,28 +853,32 @@ module soc_top #(
 `ifdef VIDEO_FB
             2'b10: sys_addr = {front_vidadr, 3'b000}; // read 32bytes video
 `endif // VIDEO
-            2'b11: sys_addr = {cache_ctrl_adr[24:8], 6'b000000}; // read 256bytes	
+            2'b11: sys_addr = {raddr[16:0], 6'b000000}; // read 256bytes, latched miss line
             default: begin
             end
         endcase
     end
 
-    sdram sdram
+    // Command: 00 idle, 01 write 128 words, 10 read 16 words, 11 read 128 words.
+    sdram_controller sdram
     (
-        .sys_CLK(clk_sdram),				// clock
-        .sys_CMD(cntrl0_user_command_register),					// 00=nop, 01 = write 256 bytes, 10=read 32 bytes, 11=read 256 bytes
-        .sys_ADDR(sys_addr),	// word address
-        .sys_DIN(cntrl0_user_input_data),		// data input
-        .sys_DOUT(sys_DOUT),					// data output
-        .sys_rd_data_valid(sys_rd_data_valid),	// data valid read
-        .sys_wr_data_valid(sys_wr_data_valid),	// data valid write
-        .sys_cmd_ack(sys_cmd_ack),			// command acknowledged
-        
-        .sdr_n_CS_WE_RAS_CAS({sdram_cs_n_o, sdram_we_n_o, sdram_ras_n_o, sdram_cas_n_o}),			// SDRAM #CS, #WE, #RAS, #CAS
-        .sdr_BA(sdram_ba_o),					// SDRAM bank address
-        .sdr_ADDR(sdram_addr_o),				// SDRAM address
-        .sdr_DATA(sdram_data_io),				// SDRAM data
-        .sdr_DQM(sdram_dqm_o)					// SDRAM DQM
+        .clk(clk_sdram),
+        .cmd(cntrl0_user_command_register),
+        .addr(sys_addr),                    // word address
+        .din(cntrl0_user_input_data),
+        .dout(sys_DOUT),
+        .rd_valid(sys_rd_data_valid),
+        .wr_valid(sys_wr_data_valid),
+        .ack(sys_cmd_ack),
+
+        .sdr_cs_n(sdram_cs_n_o),
+        .sdr_ras_n(sdram_ras_n_o),
+        .sdr_cas_n(sdram_cas_n_o),
+        .sdr_we_n(sdram_we_n_o),
+        .sdr_ba(sdram_ba_o),
+        .sdr_a(sdram_addr_o),
+        .sdr_dq(sdram_data_io),
+        .sdr_dqm(sdram_dqm_o)
     );
     
     logic ddr_rd;
@@ -686,60 +886,52 @@ module soc_top #(
 
     logic [31:0] cache_ctrl_adr;
     logic [31:0] cache_ctrl_din;
-    logic cache_ctrl_mreq;
     logic [3:0] cache_ctrl_wmask;
 
 `ifdef VIDEO_GRAPHITE
-    // Cycle-by-cycle Memory Arbiter
-    logic gpu_active;
-    logic cpu_active;
-    logic locked_gpu;
-    logic locked_cpu;
-
+    // The master that was accepted keeps the cache until that lookup's ready.
+    // A new request accepted on the ready cycle (the CPU's next address, or
+    // another GPU word) keeps the same winner. Ready low is a miss: the
+    // address stays put and the other master waits.
     always_ff @(posedge clk_cpu) begin
-        if (~rst_n) begin
-            locked_gpu <= 1'b0;
-            locked_cpu <= 1'b0;
-        end else begin
-            if (gpu_active && !cache_CE)
-                locked_gpu <= 1'b1;
-            else if (cache_CE)
-                locked_gpu <= 1'b0;
-
-            if (cpu_active && !cache_CE)
-                locked_cpu <= 1'b1;
-            else if (cache_CE)
-                locked_cpu <= 1'b0;
-        end
+        if (~rst_n)
+            cache_hold <= 2'd0;
+        else if (cache_accept)
+            cache_hold <= gpu_active ? 2'd2 : 2'd1;
+        else if (cache_ready)
+            cache_hold <= 2'd0;
     end
 
     always_comb begin
-        if (locked_gpu) begin
+        if (cache_hold == 2'd2) begin
             gpu_active = 1'b1;
             cpu_active = 1'b0;
-        end else if (locked_cpu) begin
+        end else if (cache_hold == 2'd1) begin
+            gpu_active = 1'b0;
+            cpu_active = 1'b1;
+        end else if (graphite_vram_sel) begin
+            gpu_active = 1'b1;
+            cpu_active = 1'b0;
+        end else if (mreq) begin
             gpu_active = 1'b0;
             cpu_active = 1'b1;
         end else begin
-            // Free to arbitrate (GPU Priority)
-            if (graphite_vram_sel) begin
-                gpu_active = 1'b1;
-                cpu_active = 1'b0;
-            end else if (mreq) begin
-                gpu_active = 1'b0;
-                cpu_active = 1'b1;
-            end else begin
-                gpu_active = 1'b0;
-                cpu_active = 1'b0;
-            end
+            gpu_active = 1'b0;
+            cpu_active = 1'b0;
         end
     end
-    
-    assign gpu_ce = graphite_vram_sel ? (gpu_active && cache_CE) : 1'b1;
-    assign cpu_ce = mreq ? (cpu_active && cache_CE) : 1'b1;
+
+    // Graphite has no ack pin. This ce is "the ready belongs to the GPU",
+    // so the rasterizer advances on that edge and a hit takes two cycles.
+    assign gpu_ce = graphite_vram_sel ? (gpu_active && cache_ready) : 1'b1;
+    // Miss cycles stay enabled so mcycle counts them. The pipeline waits on ack.
+    assign cpu_ce = 1'b1;
 `else
-    assign cpu_ce = cache_CE;
+    assign gpu_active = 1'b0;
+    assign cpu_active = 1'b1;
+    assign cpu_ce = 1'b1;
     assign gpu_ce = 1'b1;
+    wire _cache_hold_unused = &{1'b0, cache_accept, cache_hold, 1'b0};
 `endif
 
     always_comb begin
@@ -757,9 +949,9 @@ module soc_top #(
             cache_ctrl_adr = adr;
             cache_ctrl_din = outbus;
 `ifdef VIDEO_GRAPHITE
-            cache_ctrl_mreq = cpu_active ? mreq : 1'b0;
+            cache_ctrl_mreq = cpu_active && cpu_sel && mreq;
 `else
-            cache_ctrl_mreq = mreq;
+            cache_ctrl_mreq = cpu_sel && mreq;
 `endif
             cache_ctrl_wmask = wmask & {4{wr}};
         end
@@ -773,28 +965,84 @@ module soc_top #(
          .clk(clk_cpu),
          .mreq(cache_ctrl_mreq), 
          .wmask(cache_ctrl_wmask),
-         .ce(cache_CE), 
+         .ready(cache_ready),
+         .accept(cache_accept), 
          .ddr_din(sys_DOUT), 
          .ddr_dout(cntrl0_user_input_data), 
          .ddr_clk(clk_sdram), 
          .ddr_rd(ddr_rd), 
          .ddr_wr(ddr_wr),
+         .raddr(raddr),
          .waddr(waddr),
          .cache_write_data(crw && sys_rd_data_valid), // read DDR, write to cache
          .cache_read_data(crw && sys_wr_data_valid),
 `ifdef VIDEO_GRAPHITE
-         .flush(graphite_swap | req_flush_cache),
-         .clear(graphite_clear)
+         .flush(graphite_swap | req_flush_cache)
 `else
-         .flush(req_flush_cache),
-         .clear(1'b0)
+         .flush(req_flush_cache)
 `endif
     );
 
 `ifdef VIDEO_FB
-    logic [15:0] video_din;
-    logic        vd1 = 1'b0;
     logic        almost_empty, almost_empty2;
+    logic        exp_we;
+    logic [31:0] exp_data;
+    logic        exp_burst_done;
+`ifdef HDMI
+    // The transmitter restarts at (0,0) on reset while this FIFO keeps its
+    // phase, so the picture origin changed every time reset was released.
+    // Once per frame, at the start of vertical blank, discard the FIFO and
+    // read the framebuffer from address 0 again before active video.
+    localparam logic [1:0] VID_RUN   = 2'd0;
+    localparam logic [1:0] VID_DRAIN = 2'd1;
+    localparam logic [1:0] VID_RESET = 2'd2;
+    localparam logic [1:0] VID_HOLD  = 2'd3;
+    logic [1:0] vid_phase = VID_RUN;
+    logic [1:0] vid_flush_sync;
+    logic [1:0] vid_quiet;
+    logic       vid_flush_req = 1'b0;
+    logic       vid_flush_hold = 1'b0;
+    logic       vid_wr_reset = 1'b0;
+    logic       vid_rd_reset = 1'b0;
+    logic       vid_hold_meta, vid_hold_sync;
+    logic [1:0] vid_rd_rst_cnt = 2'd0;
+    wire         exp_run = (vid_phase == VID_RUN);
+`else
+    wire         exp_run = 1'b1;
+`endif
+    wire         exp_beat = exp_run && !crw && sys_rd_data_valid;
+
+    // 128 words: two RGB565 colors each, so 256 entries at 0xE0010000.
+    bram32bit #(.addr_width(7)) palette_ram (
+        .clk_a(clk_cpu),
+        .clk_b(clk_sdram),
+        .clken_a(1'b1),
+        .clken_b(1'b1),
+        .addr_a(adr[8:2]),
+        .addr_b(pal_raddr),
+        .we_a((palette_sel && wr && cpu_ce && io_beat) ? wmask : 4'b0),
+        .we_b(4'b0),
+        .data_in_a(outbus),
+        .data_in_b(32'b0),
+        .data_out_a(pal_rdata),
+        .data_out_b(pal_scan)
+    );
+
+    fb_expand fb_expand_inst (
+        .clk(clk_sdram),
+        .run(exp_run),
+        .fmt(burst_fmt),
+        .fb_width(fb_src_w),
+        .beat_valid(exp_beat),
+        .beat_data(sys_DOUT),
+        .burst_line_start(line_start_hold),
+        .pal_addr(pal_raddr),
+        .pal_data(pal_scan),
+        .fifo_we(exp_we),
+        .fifo_data(exp_data),
+        .burst_done(exp_burst_done)
+    );
+
     vqueue #(
        .almost_empty(128),
        .almost_empty2(512),
@@ -802,8 +1050,8 @@ module soc_top #(
     ) vqueue_inst(
       .WrClock(clk_sdram), // input wr_clk
       .RdClock(clk_pixel), // input rd_clk
-      .Data({sys_DOUT, video_din}), // input [31 : 0] din
-      .WrEn(vd1), // input wr_en
+      .Data(exp_data), // input [31 : 0] din
+      .WrEn(exp_we), // input wr_en
       .RdEn(dspreq), // input rd_en
       .Q(inbusvid), // output [31 : 0] dout
       .Full(), // output full
@@ -811,21 +1059,64 @@ module soc_top #(
       .AlmostFull(),
       .AlmostEmpty(almost_empty), // output prog_empty
       .AlmostEmpty2(almost_empty2),
-      .Reset(),
-      .RPReset()
+`ifdef HDMI
+      .Reset(vid_wr_reset),
+      .RPReset(vid_rd_reset)
+`else
+      .Reset(1'b0),
+      .RPReset(1'b0)
+`endif
     );
 
-`ifdef ZOOM
+`ifdef HDMI
+    always_ff @(posedge clk_pixel) begin
+        vid_hold_meta <= vid_flush_hold;
+        vid_hold_sync <= vid_hold_meta;
+        if (!vid_hold_sync) begin
+            vid_rd_rst_cnt <= 2'd0;
+            vid_rd_reset <= 1'b0;
+        end else if (vid_rd_rst_cnt != 2'd2) begin
+            vid_rd_reset <= 1'b1;
+            vid_rd_rst_cnt <= vid_rd_rst_cnt + 2'd1;
+        end else begin
+            vid_rd_reset <= 1'b0;
+        end
+        if (beam_y_i == 12'(V_RES) && beam_x_i == 12'd0)
+            vid_flush_req <= 1'b1;
+        else if (vid_hold_sync && vid_rd_rst_cnt == 2'd2)
+            vid_flush_req <= 1'b0;
+    end
+`endif
+
     logic [10:0] col_counter = 11'd0;
     logic [10:0] line_counter = 11'd0;
     logic [19:0] line_vidadr = 20'd0;
     logic        line_dup;
 
     logic end_of_frame, end_of_line;
+    // Source width after zoom, then the bytes of one line in the active format.
+    // A line is fetched in 32-byte bursts, so a short line is padded and the
+    // expander drops the extra bytes.
+    wire [11:0] fb_src_w = (zoom_active == 2'd2) ? 12'(H_RES/4) :
+                           (zoom_active == 2'd1) ? 12'(H_RES/2) : 12'(H_RES);
+    wire [12:0] fb_row_bytes = (pixfmt_active == 2'd0) ? {fb_src_w, 1'b0} :
+                               (pixfmt_active == 2'd1) ? {1'b0, fb_src_w} :
+                               (pixfmt_active == 2'd2) ? {2'b0, fb_src_w[11:1]} :
+                                                         {4'b0, fb_src_w[11:3]};
+    wire [10:0] bursts_per_line = 11'((fb_row_bytes + 13'd31) >> 5);
+    // Line length depends only on zoom and pixel format, which change at
+    // vertical blank. Keep the compare value in a register so that add is not
+    // on the same cycle as the vidadr and line-counter update. It lags the
+    // mode latch by one cycle; the next video burst is much later.
+    // Power-up is zoom 0, format 0: two bytes per pixel.
+    logic [10:0] last_col = 11'((((H_RES * 2) + 31) >> 5) - 1);
     assign end_of_frame = line_counter == V_RES - 1;
-    assign end_of_line = col_counter == 11'(H_RES / 32 - 1);
-    assign line_dup = end_of_line && !line_counter[0];
-`endif
+    assign end_of_line = col_counter == last_col;
+    // Repeat a source line until its last output copy. zoom 1 repeats twice,
+    // zoom 2 repeats four times. Native scanout advances every line.
+    assign line_dup = end_of_line && (zoom_active != 2'd0) &&
+                      ((zoom_active == 2'd2) ? (line_counter[1:0] != 2'b11)
+                                             : !line_counter[0]);
 
 `endif // VIDEO_FB
     
@@ -833,7 +1124,62 @@ module soc_top #(
     always_ff @(posedge clk_sdram) begin
         nop <= sys_cmd_ack == 2'b00;
 `ifdef VIDEO_FB
-        if(almost_empty2) cntrl0_user_command_register <= 2'b10;		// read 32 bytes VGA
+        last_col <= bursts_per_line - 11'd1;
+`ifdef HDMI
+        vid_flush_sync <= {vid_flush_sync[0], vid_flush_req};
+        case (vid_phase)
+            VID_RUN: begin
+                vid_quiet <= 2'd0;
+                vid_flush_hold <= 1'b0;
+                vid_wr_reset <= 1'b0;
+                if (vid_flush_sync[1])
+                    vid_phase <= VID_DRAIN;
+            end
+            VID_DRAIN: begin
+                vid_flush_hold <= 1'b0;
+                vid_wr_reset <= 1'b0;
+                if ((sys_cmd_ack == 2'b10) || (sys_rd_data_valid && !crw))
+                    vid_quiet <= 2'd0;
+                else if (vid_quiet != 2'd3)
+                    vid_quiet <= vid_quiet + 2'd1;
+                if (vid_quiet == 2'd3)
+                    vid_phase <= VID_RESET;
+            end
+            VID_RESET: begin
+                vid_phase <= VID_HOLD;
+                vid_flush_hold <= 1'b1;
+                vid_wr_reset <= 1'b1;
+                vid_quiet <= 2'd0;
+                vidadr <= 20'd0;
+                col_counter <= 11'd0;
+                line_counter <= 11'd0;
+                line_vidadr <= 20'd0;
+                zoom_active <= zoom_sdram;
+                pixfmt_active <= pixfmt_sdram;
+                line_start_hold <= 1'b0;
+            end
+            default: begin
+                vid_wr_reset <= 1'b0;
+                vid_quiet <= 2'd0;
+                if (!vid_flush_sync[1]) begin
+                    vid_phase <= VID_RUN;
+                    vid_flush_hold <= 1'b0;
+                end else begin
+                    vid_flush_hold <= 1'b1;
+                end
+            end
+        endcase
+        if (vid_phase == VID_RUN && almost_empty2 && !vid_block)
+`else
+        if (almost_empty2 && !vid_block)
+`endif
+            cntrl0_user_command_register <= 2'b10;		// read 32 bytes VGA
+`ifdef HDMI
+        else if (vid_phase == VID_RUN && almost_empty2)
+`else
+        else if (almost_empty2)
+`endif
+            cntrl0_user_command_register <= 2'b00;		// hungry: do not start a cache burst
         else
 `endif // VIDEO_FB
         if(ddr_wr) cntrl0_user_command_register <= 2'b01;		// write 256 bytes cache
@@ -844,9 +1190,16 @@ module soc_top #(
 `ifdef VIDEO_FB
             2'b10: begin
                 crw <= 1'b0;	// VGA read
-`ifdef ZOOM
+`ifdef HDMI
+                if (vid_phase == VID_RUN) begin
+`endif
                 if (col_counter == 11'd0)
                     line_vidadr <= vidadr;
+
+                // Sample the mode of this burst before a frame-end latch
+                // updates pixfmt_active for the next one.
+                burst_fmt <= pixfmt_active;
+                line_start_hold <= (col_counter == 11'd0);
 
                 if (end_of_line) begin
                     col_counter <= 11'd0;
@@ -858,13 +1211,16 @@ module soc_top #(
                     vidadr <= 20'd0;
                     col_counter <= 11'd0;
                     line_counter <= 11'd0;
+`ifndef HDMI
+                    zoom_active <= zoom_sdram;
+                    pixfmt_active <= pixfmt_sdram;
+`endif
                 end else begin
                     vidadr <= line_dup ? line_vidadr : vidadr + 20'd1;
                 end
-`else // ZOOM
-                if(vidadr == 20'(H_RES*V_RES*2/32-1)) vidadr <= 20'd0;
-                else vidadr <= vidadr + 20'b1;
-`endif // ZOOM
+`ifdef HDMI
+                end
+`endif
             end
 `endif // VIDEO_FB
             2'b01, 2'b11: crw <= 1'b1;	// cache read/write			
@@ -873,11 +1229,25 @@ module soc_top #(
         endcase
 
 `ifdef VIDEO_FB
-        if(!crw && sys_rd_data_valid) begin
-            vd1 <= !vd1;
-            video_din <= sys_DOUT;
-        end
-`endif // VIDEO_FB
+        // Count indexed bursts from the ack until expansion finishes. A video
+        // ack and a burst_done in the same cycle cancel. HDMI reset drops the
+        // FIFO, so anything still counted is abandoned with it.
+        vid_inflight_next = vid_inflight;
+        if (exp_burst_done && (vid_inflight_next != 2'd0))
+            vid_inflight_next = vid_inflight_next - 2'd1;
+        if (nop && (sys_cmd_ack == 2'b10) && (pixfmt_active != 2'd0)
+`ifdef HDMI
+            && (vid_phase == VID_RUN)
+`endif
+        )
+            vid_inflight_next = vid_inflight_next + 2'd1;
+`ifdef HDMI
+        if (vid_phase == VID_RESET)
+            vid_inflight <= 2'd0;
+        else
+`endif
+            vid_inflight <= vid_inflight_next;
+`endif
     end
     
 `ifdef VIDEO_FB

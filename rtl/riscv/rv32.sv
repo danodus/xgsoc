@@ -16,9 +16,11 @@ module rv32 #(
     input wire logic       ce_i,
     input wire logic       reset_i,
 
-    // interrupts (2)
+    // interrupts: irq_i[0] external, irq_i[1] software, mtip_i timer
     input wire logic  [1:0]  irq_i,
+    input wire logic         mtip_i,
     output     logic  [1:0]  eoi_o,
+    output     logic [63:0]  cycle_o,
 
     // memory
     output      logic        sel_o,
@@ -58,40 +60,23 @@ module rv32 #(
     logic mem_fault;
 
     assign mem_read_value = data_in_i;
+    assign eoi_o = 2'b00;
 
     assign addr_o = mem_address;
     assign we_o = mem_write;
     assign wr_mask_o = mem_write_mask;
     assign data_out_o = mem_write_value;
 
-
-
-    always_ff @(posedge clk) begin
-        if (ce_i) begin
-            if (mem_read || mem_write)
-                sel_o <= 1'b1;
-            if (sel_o) begin
-                sel_o <= 1'b0;
-                mem_ready <= 1'b1;
-            end
-            if (mem_ready)
-                mem_ready <= 1'b0;
-`ifndef SYNTHESIS
-            if (mem_fault)
-                $display("******** MEM FAULT");
-`endif
-        end
-
-        if (reset_i) begin
-            sel_o <= 1'b0;
-            mem_ready <= 1'b0;
-        end
-    end
-/*
-    assign sel_o = mem_read || mem_write;
-    assign mem_ready = ce_i;
-*/
+    /* A cache hit returns registered ready and data one cycle after the
+     * address is accepted. The arbiter presents the next request on that
+     * ready cycle, so hits sustain one word per cycle. ce_i stays high
+     * through a miss; ack_i low holds the pipeline on the outstanding
+     * address until ready. Registered slaves (ROM, palette) use the same ack. */
+    assign sel_o = mem_read | mem_write;
+    assign mem_ready = ce_i & ack_i;
+    assign mem_fault = 1'b0;
     logic [63:0] cycle;
+    assign cycle_o = cycle;
 
     rv32_bus_arbiter bus_arbiter(
         .clk(clk),
@@ -127,7 +112,9 @@ module rv32 #(
     );
 
     rv32_core #(
-        .RESET_VECTOR(RESET_VEC_ADDR)
+        .RESET_VECTOR(RESET_VEC_ADDR),
+        .BYPASSING(1),
+        .BRANCH_PREDICTION(1)
     ) rv32(
         .clk(clk),
         .ce_i(ce_i),
@@ -149,6 +136,10 @@ module rv32 #(
         .data_write_value_out(data_write_value),
         .data_ready_in(data_ready),
         .data_fault_in(data_fault),
+
+        .meip_in(irq_i[0]),
+        .msip_in(irq_i[1]),
+        .mtip_in(mtip_i),
 
         // timer
         .cycle_out(cycle)

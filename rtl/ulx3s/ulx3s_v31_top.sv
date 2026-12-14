@@ -1,5 +1,5 @@
 // ulx3s_v31_top.sv
-// Copyright (c) 2023-2024 Daniel Cliche
+// Copyright (c) 2023-2026 Daniel Cliche
 // SPDX-License-Identifier: MIT
 
 // Based on the Oberon ULX3S design
@@ -14,7 +14,10 @@ module ulx3s_v31_top(
     output      logic       wifi_en,
 
     // User GPIO (56 I/O pins) Header
-    inout       logic [27:0] gp, gn,  // GPIO Header pins available as one data block
+    input  wire logic       \gn[1] ,    // ps/2 keyboard clock
+    input  wire logic       \gn[3] ,    // ps/2 keyboard data
+    inout       logic       \gn[0] ,    // ps/2 mouse clock
+    inout       logic       \gn[2] ,    // ps/2 mouse data
 
     // USB Slave (FT231x) interface 
     output      logic ftdi_rxd,
@@ -38,10 +41,14 @@ module ulx3s_v31_top(
 `endif // VIDEO
      
     // SD/MMC Interface (Support either SPI or nibble-mode)
-    inout logic       sd_clk, sd_cmd,
-    inout logic [3:0] sd_d,
-
+    // Escaped names must end with whitespace so the brackets match the LPF.
+    output       logic       sd_clk, sd_cmd,
+    input  wire logic  \sd_d[0] ,
+    output      logic  \sd_d[1] ,
+    output      logic  \sd_d[2] ,
+    output      logic  \sd_d[3]
 `ifdef USB
+    ,
     // USB
     input  wire logic        usb_fpga_dp,     // D differential in
     inout  wire logic        usb_fpga_bd_dp,  // D+
@@ -50,12 +57,12 @@ module ulx3s_v31_top(
     inout  wire logic        usb_fpga_pu_dn   // 1 = 1.5K up, 0 = 15K down, z = float
 `endif // USB
 );
-    assign wifi_en = 1'b1;
+    assign wifi_en = 1'b0;
+    assign \sd_d[1] = 1'b1;
+    assign \sd_d[2] = 1'b1;
 
 `ifdef VIDEO
-`ifdef VIDEO_480P
-    localparam pixel_clock_hz = 34_000_000; // DMT: 33.75MHz
-`elsif VIDEO_720P
+`ifdef VIDEO_720P
     localparam pixel_clock_hz = 75_000_000; // DMT: 74.25MHz
 `elsif VIDEO_1080P
     localparam pixel_clock_hz = 75_000_000; // DMT: 74.25MHz
@@ -101,6 +108,11 @@ module ulx3s_v31_top(
 `ifdef VIDEO
     logic vga_hsync, vga_vsync, vga_blank;
     logic [7:0] vga_r, vga_g, vga_b;
+    logic [11:0] beam_x, beam_y;
+`ifdef AUDIO
+    logic        sample_strobe;
+    logic [15:0] audio_l, audio_r;
+`endif // AUDIO
 `endif // VIDEO
 
     logic pll_locked;
@@ -128,10 +140,10 @@ module ulx3s_v31_top(
         // LED
         .led_o(led),
         // SD card
-        .sd_do_i(sd_d[0]),
+        .sd_do_i(\sd_d[0] ),
         .sd_di_o(sd_cmd),
         .sd_ck_o(sd_clk),
-        .sd_cs_n_o(sd_d[3]),
+        .sd_cs_n_o(\sd_d[3] ),
 `ifdef VIDEO
         // VGA video
         .vga_hsync_o(vga_hsync),
@@ -140,16 +152,23 @@ module ulx3s_v31_top(
         .vga_r_o(vga_r),
         .vga_g_o(vga_g),
         .vga_b_o(vga_b),
+        .beam_x_i(beam_x),
+        .beam_y_i(beam_y),
+`ifdef AUDIO
+        .sample_strobe_i(sample_strobe),
+        .audio_l_o(audio_l),
+        .audio_r_o(audio_r),
+`endif // AUDIO
 `endif // VIDEO
 `ifdef PS2_KBD
         // PS/2 keyboard
-        .ps2clka_i(gn[1]),  // keyboard clock
-        .ps2data_i(gn[3]),  // keyboard data
+        .ps2clka_i(\gn[1] ),  // keyboard clock
+        .ps2data_i(\gn[3] ),  // keyboard data
 `endif // PS2_KBD
 `ifdef PS2_MOUSE
         // PS/2 mouse
-        .ps2clkb_io(gn[0]), // mouse clock
-        .ps2datb_io(gn[2]), // mouse data
+        .ps2clkb_io(\gn[0] ), // mouse clock
+        .ps2datb_io(\gn[2] ), // mouse data
 `endif // PS2_MOUSE
 `ifdef USB
         // USB
@@ -171,18 +190,30 @@ module ulx3s_v31_top(
     );
 
 `ifdef VIDEO
-    // VGA to digital video converter
-    hdmi_interface hdmi_interface_instance(
-      .pixel_clk(clk_pixel),
-      .pixel_clk_x5(clk_shift),
-      .red(vga_r),
-      .green(vga_g),
-      .blue(vga_b),
-      .vde(~vga_blank),
-      .hsync(vga_hsync),
-      .vsync(vga_vsync),
-      .gpdi_dp(gpdi_dp),
-      .gpdi_dn()
+    hdmi_av #(
+        .CLK_HZ(pixel_clock_hz),
+`ifdef AUDIO
+        .DVI_OUTPUT(1'b0)
+`else
+        .DVI_OUTPUT(1'b1)
+`endif
+    ) hdmi_av_inst (
+        .clk_pixel(clk_pixel),
+        .clk_pixel_x5(clk_shift),
+        .reset(!pll_locked | ~btn[0]),
+        .rgb({vga_r, vga_g, vga_b}),
+`ifdef AUDIO
+        .audio_left(audio_l),
+        .audio_right(audio_r),
+        .sample_strobe(sample_strobe),
+`else
+        .audio_left(16'd0),
+        .audio_right(16'd0),
+        .sample_strobe(),
+`endif
+        .gpdi_dp(gpdi_dp),
+        .cx(beam_x),
+        .cy(beam_y)
     );
 `endif // VIDEO
 

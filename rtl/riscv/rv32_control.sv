@@ -584,16 +584,6 @@ module rv32_control_unit (
                 csr_src_out = `RV32_CSR_SRC_IMM;
                 rd_write_out = 1;
             end
-            `RV32_INSTR_FXMUL: begin
-                valid_out = 1;
-                rs1_read_out = 1;
-                rs2_read_out = 1;
-                alu_op_out = `RV32_ALU_OP_FXMUL;
-                alu_sub_sra_out = 0;
-                alu_src1_out = `RV32_ALU_SRC1_REG;
-                alu_src2_out = `RV32_ALU_SRC2_REG;
-                rd_write_out = 1;
-            end            
             `RV32_INSTR_DIV: begin
                 valid_out = 1;
                 rs1_read_out = 1;
@@ -709,7 +699,28 @@ module rv32_control_unit (
                             (instr_in[31:28] == 4'b1111);
             end
         endcase
+
+        /* Reserved static rounding modes are illegal. Dynamic rm is checked
+         * in execute, once frm is known. */
+        if (fp_uses_rm(instr_in) &&
+            ((instr_in[14:12] == 3'b101) || (instr_in[14:12] == 3'b110)))
+            valid_out = 0;
     end
+
+    function automatic logic fp_uses_rm(input [31:0] instr);
+        logic fused;
+        logic op_fp_rm;
+        begin
+            fused = (instr[6:0] == 7'b1000011) || (instr[6:0] == 7'b1000111) ||
+                    (instr[6:0] == 7'b1001011) || (instr[6:0] == 7'b1001111);
+            op_fp_rm = (instr[6:0] == 7'b1010011) &&
+                       ((instr[31:27] == 5'b00000) || (instr[31:27] == 5'b00001) ||
+                        (instr[31:27] == 5'b00010) || (instr[31:27] == 5'b00011) ||
+                        (instr[31:27] == 5'b01011) || (instr[31:27] == 5'b11000) ||
+                        (instr[31:27] == 5'b11010));
+            fp_uses_rm = fused || op_fp_rm;
+        end
+    endfunction
 endmodule
 
 `endif

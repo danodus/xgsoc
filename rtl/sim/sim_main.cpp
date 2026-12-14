@@ -6,6 +6,7 @@
 
 #include <memory>
 #include <chrono>
+#include <cstring>
 #include <deque>
 #include <fstream>
 #include <sstream>
@@ -17,6 +18,7 @@
 #include "Vtop.h"
 
 #include "sdl_ps2.h"
+#include "sdram_model.h"
 
 #define SDRAM_MEM_SIZE (32*1024*1024/2)
 
@@ -27,28 +29,83 @@ const int screen_height = 768;
 const int vga_width = 800;
 const int vga_height = 525;
 
-// 848x480
-// const int vga_width = 1088;
-// const int vga_height = 517;
-
 double sc_time_stamp()
 {
     return 0.0;
 }
 
+// Same expand as rgb565_to_rgb888.sv. test_graphite clears to RGB565 0x31A6.
+static void rgb565_to_888(uint16_t rgb, uint8_t &r, uint8_t &g, uint8_t &b)
+{
+    int red = ((rgb >> 11) & 0x1F) * 527 + 23;
+    int green = ((rgb >> 5) & 0x3F) * 259 + 33;
+    int blue = (rgb & 0x1F) * 527 + 23;
+    r = (uint8_t)((red >> 6) & 0xFF);
+    g = (uint8_t)((green >> 6) & 0xFF);
+    b = (uint8_t)((blue >> 6) & 0xFF);
+}
+
+static bool frame_has_picture(const unsigned char *pixels, size_t n, uint8_t br, uint8_t bg, uint8_t bb)
+{
+    uint8_t gray_r, gray_g, gray_b;
+    rgb565_to_888(0x8410, gray_r, gray_g, gray_b);
+    int interesting = 0;
+    for (size_t i = 0; i + 3 < n; i += 4) {
+        uint8_t r = pixels[i];
+        uint8_t g = pixels[i + 1];
+        uint8_t b = pixels[i + 2];
+        bool blank = (r == 0 && g == 0 && b == 0);
+        bool background = (r == br && g == bg && b == bb);
+        // The boot firmware clears to gray RGB565 0x8410 before the program runs.
+        bool boot_gray = (r == gray_r && g == gray_g && b == gray_b);
+        if (!blank && !background && !boot_gray && ++interesting > 200)
+            return true;
+    }
+    return false;
+}
+
+static bool write_ppm(const char *path, const unsigned char *pixels, int width, int height)
+{
+    std::ofstream out(path, std::ios::binary);
+    if (!out)
+        return false;
+    out << "P6\n" << width << " " << height << "\n255\n";
+    for (int i = 0; i < width * height; ++i) {
+        out.put((char)pixels[i * 4]);
+        out.put((char)pixels[i * 4 + 1]);
+        out.put((char)pixels[i * 4 + 2]);
+    }
+    return out.good();
+}
+
+static bool headless_requested(int argc, char **argv)
+{
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--headless") == 0 || std::strcmp(argv[i], "+HEADLESS") == 0)
+            return true;
+    }
+    return false;
+}
+
 int main(int argc, char **argv, char **env)
 {
-    SDL_Init(SDL_INIT_VIDEO);
+    const bool headless = headless_requested(argc, argv);
+    uint8_t bg_r, bg_g, bg_b;
+    rgb565_to_888(0x31A6, bg_r, bg_g, bg_b);
 
-    SDL_Window *window = SDL_CreateWindow(
-        "XGSoC Simulation",
-        SDL_WINDOWPOS_UNDEFINED_DISPLAY(1),
-        SDL_WINDOWPOS_UNDEFINED,
-        screen_width,
-        screen_height,
-        0);
-
-    SDL_Renderer *renderer = window ? SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED) : nullptr;
+    SDL_Window *window = nullptr;
+    SDL_Renderer *renderer = nullptr;
+    if (!headless) {
+        SDL_Init(SDL_INIT_VIDEO);
+        window = SDL_CreateWindow(
+            "XGSoC Simulation",
+            SDL_WINDOWPOS_UNDEFINED_DISPLAY(1),
+            SDL_WINDOWPOS_UNDEFINED,
+            screen_width,
+            screen_height,
+            0);
+        renderer = window ? SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED) : nullptr;
+    }
 
     // Create logs/ directory in case we have traces to put under it
     Verilated::mkdir("logs");
@@ -60,16 +117,14 @@ int main(int argc, char **argv, char **env)
     SDL_Texture *texture = renderer ? SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, vga_width, vga_height) : nullptr;
 
     uint16_t *sdram_mem = new uint16_t[SDRAM_MEM_SIZE];
-    uint32_t sdram_rows[4] = {0, 0, 0, 0};  // 2^13 = 8192 rows per bank
-    uint32_t sdram_col = 0; // 2^9 = 512 columns
-    uint32_t sdram_addr = 0;
-    uint8_t burst_counter = 0;
+    uint64_t sdram_violations = 0;
 
     bool restart_model;
     do {
 
         for (size_t i = 0; i < SDRAM_MEM_SIZE; ++i)
             sdram_mem[i] = 0x0000;
+        SdramModel sdram_model(sdram_mem);
 
         std::ifstream file("program.hex", std::ifstream::in);
         size_t addr = 0;
@@ -141,9 +196,6 @@ int main(int argc, char **argv, char **env)
         top->clk_sdram = 0;
 
         int clk_counter = 0;
-        int delay_burst = 0;
-        bool write_sdram = false;
-        bool read_sdram = false;
 
         bool manual_reset = false;
 
@@ -163,77 +215,21 @@ int main(int argc, char **argv, char **env)
             if (toggle_clk)
                 top->clk = !top->clk;
 
-            // if negedge clk sdram
+            // The chip sees the inverted clock, so it samples on the falling
+            // edge of clk_sdram, half a cycle after the controller launched.
             if (!top->clk_sdram) {
-
-                if (!top->sdram_cs_n_o) {
-                    // activate
-                    uint32_t sdram_bank = top->sdram_ba_o;
-                    if (!top->sdram_ras_n_o && top->sdram_cas_n_o && top->sdram_we_n_o) {
-                        sdram_rows[sdram_bank] = top->sdram_a_o;
-                        //printf("ACT bank=%d, row=%d\n", sdram_bank, sdram_rows[sdram_bank]);
-                    }
-                    uint32_t sdram_row = sdram_rows[sdram_bank];
-                    if (top->sdram_ras_n_o && !top->sdram_cas_n_o) {
-                        // read or write
-                        sdram_col = top->sdram_a_o & 0x1FF;
-                        sdram_addr = 8192 * 512 * sdram_bank + 512 * sdram_row + sdram_col;
-                        assert(sdram_addr < 8192 * 512 * 4);
-                        if (!top->sdram_we_n_o) {
-                            // Write
-                            //printf("WRITE bank=%d, row=%d, col=%d (addr=0x%x), mask=%d\n", sdram_bank, sdram_row, sdram_col, sdram_addr*2, ~top->sdram_dqm_o & 0x03);
-                            burst_counter = 0;
-                            delay_burst = 0;
-                            write_sdram = true;
-                        } else {
-                            // Read
-                            //printf("READ bank=%d, row=%d, col=%d (addr=0x%x)\n", sdram_bank, sdram_row, sdram_col, sdram_addr*2);
-                            burst_counter = 0;
-                            delay_burst = 3;
-                            read_sdram = true;
-                        }
-                    }
-
-                    if (top->sdram_ras_n_o && top->sdram_cas_n_o && !top->sdram_we_n_o) {
-                        // end of burst
-                        //printf("EOB\n");
-                        write_sdram = false;
-                        //read_sdram = false;
-                    }
-                }
-
-                uint32_t addr = sdram_addr + burst_counter;
-                assert(addr < 8192 * 512 * 4);
-                uint8_t mask = ~top->sdram_dqm_o & 0x03;
-
-                if (write_sdram) {
-                    //printf("Write %x at addr %x (%d), mask=%x\n", top->sdram_dq_io, addr*2, burst_counter, mask);
-                    switch (mask) {
-                        case 0:
-                            break;
-                        case 1:
-                            sdram_mem[addr] = (sdram_mem[addr] & 0xFF00) | (top->sdram_dq_io & 0x00FF);
-                            break;
-                        case 2:
-                            sdram_mem[addr] = (sdram_mem[addr] & 0x00FF) | (top->sdram_dq_io & 0xFF00);
-                            break;
-                        case 3:
-                            sdram_mem[addr] = top->sdram_dq_io;
-                            break;
-                    } 
-                } else if (read_sdram) {
-                    //printf("Read at addr %x (%d), mask=%x (%x)\n", addr*2, burst_counter, mask, sdram_mem[addr]);
-                    top->sdram_dq_io = sdram_mem[addr];
-                }
-
-                if (read_sdram || write_sdram) {
-                    if (delay_burst == 0) {
-                        if (burst_counter < 127)
-                            burst_counter++;
-                    } else {
-                        delay_burst--;
-                    }
-                }
+                SdramPins pins;
+                pins.cs_n = top->sdram_cs_n_o;
+                pins.ras_n = top->sdram_ras_n_o;
+                pins.cas_n = top->sdram_cas_n_o;
+                pins.we_n = top->sdram_we_n_o;
+                pins.ba = top->sdram_ba_o;
+                pins.a = top->sdram_a_o;
+                pins.dqm = top->sdram_dqm_o;
+                pins.dq = top->sdram_dq_io;
+                const int dq = sdram_model.step(pins);
+                if (dq >= 0)
+                    top->sdram_dq_io = (uint16_t)dq;
             }
 
             // if posedge clk
@@ -286,6 +282,20 @@ int main(int argc, char **argv, char **env)
                 if (!top->vga_vsync && !was_vsync)
                 {
                     was_vsync = true;
+                    if (headless) {
+                        static unsigned vga_frames = 0;
+                        vga_frames++;
+                        std::cout << "frame " << vga_frames << "\n";
+                        if (frame_has_picture(pixels, pixels_size, bg_r, bg_g, bg_b)) {
+                            if (!write_ppm("frame.ppm", pixels, vga_width, vga_height)) {
+                                std::cerr << "failed to write frame.ppm\n";
+                                return 1;
+                            }
+                            std::cout << "wrote frame.ppm at sim time " << contextp->time()
+                                      << " vga " << vga_frames << "\n";
+                            quit = true;
+                        }
+                    }
                     if (texture) {
                         void *p;
                         int pitch;
@@ -412,6 +422,8 @@ int main(int argc, char **argv, char **env)
 
         // Final model cleanup
         top->final();
+        sdram_model.report(stdout);
+        sdram_violations += sdram_model.violations();
     } while (restart_model);
 
     delete[] sdram_mem;
@@ -421,7 +433,8 @@ int main(int argc, char **argv, char **env)
     delete[] pixels;
 
     if (window) SDL_DestroyWindow(window);
-    SDL_Quit();
+    if (!headless) SDL_Quit();
 
-    return 0;
+    // A headless run is a test: SDRAM protocol violations fail it.
+    return (headless && sdram_violations) ? 3 : 0;
 }

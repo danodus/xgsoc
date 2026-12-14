@@ -91,8 +91,20 @@ module rv32_fetch #(
 
     logic redirect;
 
+    /* jal/jalr are predicted not-taken, so the sequential word is never
+     * executed. Holding fetch keeps that word from becoming a cache demand
+     * while ce is still high enough for the redirect to retire. */
+    logic xfer_hold;
+    wire arm_xfer_hold;
+    /* Dout belongs to the address requested last cycle. A redirect (or the
+     * cycle fetch is held for one) must not issue until that request's word
+     * has come back, or the previous master's data is executed. */
+    logic fetch_warm;
+
     assign overwrite_pc_out = overwrite_pc;
     assign redirect = overwrite_pc || trap_in || branch_mispredicted_in;
+    assign arm_xfer_hold = !branch_predicted_taken && !(need_fetch && instr_fault_in) &&
+                           (opcode == `RV32_OPCODE_JAL || opcode == 7'b1100111);
 
     rv32_decompress decompress (
         .instr_in(comp_half),
@@ -143,18 +155,10 @@ module rv32_fetch #(
         end
     end
 
-    /* Dropping instr_read in the cycle a word is accepted stops the bus from
-     * starting another read when the upper halfword is already a whole
-     * instruction. The address must stay with the transaction that produced
-     * instr_ready, so this is only done once that word is valid. */
-    wire hold_upper;
-    assign hold_upper = instr_ready_in && !stall_in && !redirect && !instr_fault_in &&
-                        !branch_predicted_taken && !residue_valid && !pc[1] &&
-                        instr_read_value_in[1:0] != 2'b11 &&
-                        instr_read_value_in[17:16] != 2'b11;
-
-    assign instr_read_out = need_fetch && !hold_upper;
-    assign instr_address_out = fetch_addr;
+    /* Residue supplies the saved halfword next cycle, so the request stays
+     * high for the whole hit. Gating it on the returned data would loop ready
+     * back into the request. */
+    assign instr_read_out = need_fetch && !xfer_hold;
 
     assign sign = issued_instr[31];
     assign imm_j = {{12{sign}}, issued_instr[19:12], issued_instr[20],    issued_instr[30:25], issued_instr[24:21], 1'b0};
@@ -196,11 +200,58 @@ module rv32_fetch #(
             next_pc = pc + branch_offset;
     end
 
+    /* On the cycle instr_ready is high, dout belongs to pc and the cache is
+     * accepting another lookup. Drive the word the updated PC will need,
+     * including a predicted branch, while pc still names the word being
+     * consumed. ready and dout are registers, so this mux does not loop back
+     * into the tag compare. A redirect, a miss, or any other stall keeps the
+     * current word's address until the cache is accepting again. */
+    wire bus_wait = instr_read_out && !instr_ready_in;
+    wire held = pcgen_stall_in && !bus_wait;
+    wire accept_word = fetch_warm && instr_ready_in && !redirect && !held && !xfer_hold;
+
+    /* The word the updated PC needs. This is on the critical path (returned
+     * word -> decode -> address -> tag compare), so it avoids chaining two
+     * carries: the sequential candidates are plain increments of pc (ready
+     * early) and only a predicted-taken branch needs the target adder. */
+    wire [29:0] seq_w0 = pc[31:2];
+    wire [29:0] seq_w1 = pc[31:2] + 30'd1;
+    wire [29:0] seq_w2 = pc[31:2] + 30'd2;
+    wire [31:0] branch_target = pc + branch_offset;
+
+    // Word where the instruction after this one starts.
+    wire next_in_same_word = (issued_len == 32'd2) && !pc[1];
+    // The instruction after this one starts at the high halfword; if that
+    // is a 32-bit instruction its second half is in the following word.
+    wire seq_res_valid = (residue_valid && residue[1:0] == 2'b11) ||
+                         (!residue_valid && !pc[1] && instr_read_value_in[1:0] != 2'b11);
+    wire seq_res_32 = seq_res_valid && (instr_read_value_in[17:16] == 2'b11) &&
+                      opcode != 7'b0001111;
+
+    logic [29:0] adv_w;
+    always_comb begin
+        if (absorb)
+            adv_w = (instr_read_value_in[17:16] == 2'b11) ? seq_w1 : seq_w0;
+        else if (arm_xfer_hold)
+            adv_w = seq_w0;
+        else if (branch_predicted_taken)
+            adv_w = branch_target[31:2];
+        else if (next_in_same_word)
+            adv_w = seq_res_32 ? seq_w1 : seq_w0;
+        else
+            adv_w = seq_res_32 ? seq_w2 : seq_w1;
+    end
+    wire [31:0] adv_fetch = {adv_w, 2'b00};
+
+    assign instr_address_out = accept_word ? adv_fetch : fetch_addr;
+
     initial begin
         pc = RESET_VECTOR;
         instr_out = `RV32_INSTR_NOP;
         residue_valid = 1'b0;
         residue = 16'b0;
+        xfer_hold = 1'b0;
+        fetch_warm = 1'b0;
     end
 
     always_ff @(posedge clk) begin
@@ -212,69 +263,92 @@ module rv32_fetch #(
                     overwritten_pc <= trap_in ? trap_pc_in : branch_pc_in;
                 end
             end else if (redirect) begin
+                xfer_hold <= 0;
                 overwrite_pc <= 0;
                 trap <= 0;
                 pc <= next_pc;
                 residue_valid <= 1'b0;
+                fetch_warm <= 1'b0;
+            end else if (xfer_hold) begin
+                /* Park on the jump until its redirect (or an older one) arrives. */
+                fetch_warm <= 1'b0;
+            end else if (!fetch_warm) begin
+                fetch_warm <= instr_read_out;
             end else if (absorb) begin
                 residue <= instr_read_value_in[31:16];
                 residue_valid <= 1'b1;
             end else begin
                 overwrite_pc <= 0;
                 trap <= 0;
-                pc <= next_pc;
-                /* A taken prediction or a fence leaves the other halfword on the
-                 * wrong path, or requires the next fetch to observe stores. */
-                if (branch_predicted_taken || issued_instr[6:0] == 7'b0001111) begin
+                if (arm_xfer_hold) begin
+                    xfer_hold <= 1;
                     residue_valid <= 1'b0;
-                end else if (residue_valid && residue[1:0] == 2'b11) begin
-                    residue <= instr_read_value_in[31:16];
-                    residue_valid <= 1'b1;
-                end else if (!residue_valid && !pc[1] && instr_read_value_in[1:0] != 2'b11) begin
-                    residue <= instr_read_value_in[31:16];
-                    residue_valid <= 1'b1;
                 end else begin
-                    residue_valid <= 1'b0;
+                    pc <= next_pc;
+                    /* A taken prediction or a fence leaves the other halfword on the
+                     * wrong path, or requires the next fetch to observe stores. */
+                    if (branch_predicted_taken || issued_instr[6:0] == 7'b0001111) begin
+                        residue_valid <= 1'b0;
+                    end else if (residue_valid && residue[1:0] == 2'b11) begin
+                        residue <= instr_read_value_in[31:16];
+                        residue_valid <= 1'b1;
+                    end else if (!residue_valid && !pc[1] && instr_read_value_in[1:0] != 2'b11) begin
+                        residue <= instr_read_value_in[31:16];
+                        residue_valid <= 1'b1;
+                    end else begin
+                        residue_valid <= 1'b0;
+                    end
                 end
             end
 
             if (!stall_in) begin
-                valid_out <= 1;
-                exception_out <= 0;
-                branch_predicted_taken_out <= branch_predicted_taken;
-                instr_out <= issued_instr;
-                pc_out <= pc;
-                pc_incr_out <= issued_len;
-    `ifdef RISCV_FORMAL
-                intr_out <= trap || trap_in;
-                next_pc_out <= next_pc;
-    `endif
-
-                if (need_fetch && instr_fault_in) begin
-                    valid_out <= 0;
-                    exception_out <= 1;
-                    exception_cause_out <= `RV32_MCAUSE_INSTR_FAULT_EXCEPTION;
-                    branch_predicted_taken_out <= 0;
-    `ifdef RISCV_FORMAL
-                    instr_out <= 0;
-    `else
-                    instr_out <= `RV32_INSTR_NOP;
-    `endif
-                end
-
-                if (flush_in || absorb) begin
+                if (xfer_hold && !redirect) begin
                     valid_out <= 0;
                     exception_out <= 0;
                     branch_predicted_taken_out <= 0;
                     instr_out <= `RV32_INSTR_NOP;
                     pc_out <= 0;
                     pc_incr_out <= 32'd4;
+                end else begin
+                    valid_out <= 1;
+                    exception_out <= 0;
+                    branch_predicted_taken_out <= branch_predicted_taken;
+                    instr_out <= issued_instr;
+                    pc_out <= pc;
+                    pc_incr_out <= issued_len;
+    `ifdef RISCV_FORMAL
+                    intr_out <= trap || trap_in;
+                    next_pc_out <= next_pc;
+    `endif
+
+                    if (need_fetch && instr_fault_in) begin
+                        valid_out <= 0;
+                        exception_out <= 1;
+                        exception_cause_out <= `RV32_MCAUSE_INSTR_FAULT_EXCEPTION;
+                        branch_predicted_taken_out <= 0;
+    `ifdef RISCV_FORMAL
+                        instr_out <= 0;
+    `else
+                        instr_out <= `RV32_INSTR_NOP;
+    `endif
+                    end
+
+                    if (flush_in || absorb || !fetch_warm) begin
+                        valid_out <= 0;
+                        exception_out <= 0;
+                        branch_predicted_taken_out <= 0;
+                        instr_out <= `RV32_INSTR_NOP;
+                        pc_out <= 0;
+                        pc_incr_out <= 32'd4;
+                    end
                 end
             end
         end
 
         if (reset) begin
             overwrite_pc <= 0;
+            xfer_hold <= 0;
+            fetch_warm <= 1'b0;
             valid_out <= 0;
             exception_out <= 0;
             branch_predicted_taken_out <= 0;
