@@ -247,9 +247,22 @@ module sdram_controller #(
     wire maint_go = st[S_MAINT] & tmr_z;
     assign maint_pre_all = maint_go & (ms == 3'd0);
 
+    // Column + 8, and the chained video column, are registered a cycle ahead.
+    // A pending video read is captured while bc <= 6, and the next column
+    // command is issued on bc == 0, so the add is finished before the
+    // chain decision selects it.
+    logic [8:0] col_plus = 9'd0;
+    logic [8:0] p_col0 = 9'd0;
+    logic [8:0] p_col8 = 9'd0;
+    always_ff @(posedge clk) begin
+        col_plus <= col + 9'd8;
+        p_col0 <= {p_addr[7:0], 1'b0};
+        p_col8 <= {p_addr[7:0], 1'b0} + 9'd8;
+    end
+
     // What the next column command is.
     wire [1:0] i_bank = chain_go ? p_bank : bank_q;
-    wire [8:0] i_col = chain_go ? {p_addr[7:0], 1'b0} : col;
+    wire [8:0] i_col = chain_go ? p_col0 : col;
     wire i_wr = is_wr & ~chain_go;
 
     // A video read may be taken during the last burst of a video read.
@@ -299,10 +312,10 @@ module sdram_controller #(
             if (chain_go) begin
                 cmd_q <= 2'b10;
                 addr_q <= p_addr;
-                col <= {p_addr[7:0], 1'b0} + 9'd8;
+                col <= p_col8;
                 nleft <= 5'd1;
             end else begin
-                col <= col + 9'd8;
+                col <= col_plus;
                 nleft <= nleft - 5'd1;
                 // The last column command of the transfer: no longer busy.
                 if (nleft == 5'd1)
@@ -385,7 +398,7 @@ module sdram_controller #(
             end else if (pend_miss) begin
                 cmd_q <= 2'b10;
                 addr_q <= p_addr;
-                col <= {p_addr[7:0], 1'b0};
+                col <= p_col0;
                 nleft <= 5'd2;
                 st <= go(S_DEC1);
             end else if (is_wr) begin

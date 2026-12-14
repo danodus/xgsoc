@@ -30,6 +30,7 @@ module fb_expand (
     logic [4:0]  ri;
     logic [3:0]  slot;
     logic [11:0] pix_left;
+    logic        pix_nz = 1'b0;
     logic        vd1;
     logic [15:0] held;
     logic        lookup_valid;
@@ -76,7 +77,10 @@ module fb_expand (
 
     wire        have = (ri < got[rd_sel]) && (ri < 5'd16);
     wire        line_now = line_bit[rd_sel];
-    wire [11:0] pix_left_now = (have && ri == 5'd0 && slot == 4'd0 && line_now) ? fb_width : pix_left;
+    wire        at_origin = (ri == 5'd0) && (slot == 4'd0) && line_now;
+    // pix_nz is pix_left != 0. The line reload uses fb_width, which is stable
+    // for the frame, so the decision is not a 12-bit mux plus a wide OR.
+    wire        emit = at_origin ? (fb_width != 12'd0) : pix_nz;
     wire [7:0]  index = pix_index(pixbuf[rd_sel][ri[3:0]], slot, fmt);
     wire [15:0] looked = lookup_half ? pal_data[31:16] : pal_data[15:0];
 
@@ -98,6 +102,7 @@ module fb_expand (
             lookup_emit <= 1'b0;
             if (!run) begin
                 pix_left <= 12'd0;
+                pix_nz <= 1'b0;
                 vd1 <= 1'b0;
                 pair <= 1'b0;
             end else if (beat_valid) begin
@@ -133,10 +138,17 @@ module fb_expand (
                 rd_sel <= ~rd_sel;
             end else if (have) begin
                 lookup_half <= index[0];
-                lookup_emit <= (pix_left_now != 12'd0);
-                lookup_valid <= (pix_left_now != 12'd0);
-                if (pix_left_now != 12'd0)
-                    pix_left <= pix_left_now - 12'd1;
+                lookup_emit <= emit;
+                lookup_valid <= emit;
+                if (emit) begin
+                    if (at_origin) begin
+                        pix_left <= fb_width - 12'd1;
+                        pix_nz <= (fb_width > 12'd1);
+                    end else begin
+                        pix_left <= pix_left - 12'd1;
+                        pix_nz <= (pix_left > 12'd1);
+                    end
+                end
                 if ((ri == 5'd0) && (slot == 4'd0) && line_now)
                     pair <= 1'b0;
                 if ((5'(slot) + 5'd1) == pixels_per_beat(fmt)) begin

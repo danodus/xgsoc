@@ -1104,8 +1104,14 @@ module soc_top #(
                                (pixfmt_active == 2'd2) ? {2'b0, fb_src_w[11:1]} :
                                                          {4'b0, fb_src_w[11:3]};
     wire [10:0] bursts_per_line = 11'((fb_row_bytes + 13'd31) >> 5);
+    // Line length depends only on zoom and pixel format, which change at
+    // vertical blank. Keep the compare value in a register so that add is not
+    // on the same cycle as the vidadr and line-counter update. It lags the
+    // mode latch by one cycle; the next video burst is much later.
+    // Power-up is zoom 0, format 0: two bytes per pixel.
+    logic [10:0] last_col = 11'((((H_RES * 2) + 31) >> 5) - 1);
     assign end_of_frame = line_counter == V_RES - 1;
-    assign end_of_line = col_counter == (bursts_per_line - 11'd1);
+    assign end_of_line = col_counter == last_col;
     // Repeat a source line until its last output copy. zoom 1 repeats twice,
     // zoom 2 repeats four times. Native scanout advances every line.
     assign line_dup = end_of_line && (zoom_active != 2'd0) &&
@@ -1118,6 +1124,7 @@ module soc_top #(
     always_ff @(posedge clk_sdram) begin
         nop <= sys_cmd_ack == 2'b00;
 `ifdef VIDEO_FB
+        last_col <= bursts_per_line - 11'd1;
 `ifdef HDMI
         vid_flush_sync <= {vid_flush_sync[0], vid_flush_req};
         case (vid_phase)
