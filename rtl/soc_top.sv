@@ -598,6 +598,7 @@ module soc_top #(
         .vram_addr_o(graphite_vram_addr),
         .vram_data_in_i(graphite_vram_addr[0] ? inbus0[31:16] : inbus0[15:0]),
         .vram_data_out_o(graphite_vram_data_out),
+        .vram_ack_i(gpu_active && cache_ready),
 
         .vsync_i(vga_vsync),
         .swap_o(graphite_swap),
@@ -921,9 +922,10 @@ module soc_top #(
         end
     end
 
-    // Graphite has no ack pin. This ce is "the ready belongs to the GPU",
-    // so the rasterizer advances on that edge and a hit takes two cycles.
-    assign gpu_ce = graphite_vram_sel ? (gpu_active && cache_ready) : 1'b1;
+    // Graphite's VRAM port has an ack pin, so its clock enable stays high
+    // like the CPU's. A request advances on the GPU's ready edge; a hit takes
+    // two cycles.
+    assign gpu_ce = 1'b1;
     // Miss cycles stay enabled so mcycle counts them. The pipeline waits on ack.
     assign cpu_ce = 1'b1;
 `else
