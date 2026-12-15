@@ -575,6 +575,7 @@ module soc_top #(
     logic [15:0] graphite_vram_data_in, graphite_vram_data_out;
     logic [31:0] graphite_front_addr;
     logic graphite_swap;
+    logic graphite_vram_line;
     logic use_graphite_front_addr;
 
     graphite #(
@@ -599,6 +600,8 @@ module soc_top #(
         .vram_data_in_i(graphite_vram_addr[0] ? inbus0[31:16] : inbus0[15:0]),
         .vram_data_out_o(graphite_vram_data_out),
         .vram_ack_i(gpu_active && cache_ready),
+        .vram_accept_i(gpu_active && cache_accept),
+        .vram_line_o(graphite_vram_line),
 
         .vsync_i(vga_vsync),
         .swap_o(graphite_swap),
@@ -923,8 +926,8 @@ module soc_top #(
     end
 
     // Graphite's VRAM port has an ack pin, so its clock enable stays high
-    // like the CPU's. A request advances on the GPU's ready edge; a hit takes
-    // two cycles.
+    // like the CPU's. Drawing holds one address until ready, so a hit takes
+    // two cycles. Clear posts the next word on accept, while ready is high.
     assign gpu_ce = 1'b1;
     // Miss cycles stay enabled so mcycle counts them. The pipeline waits on ack.
     assign cpu_ce = 1'b1;
@@ -941,10 +944,10 @@ module soc_top #(
         if (gpu_active) begin
             cache_ctrl_adr = {graphite_vram_addr[31:1], 2'b0};
             cache_ctrl_din = {graphite_vram_data_out, graphite_vram_data_out};
-            //cache_ctrl_din = {16'd0, graphite_vram_data_out};
             cache_ctrl_mreq = graphite_vram_sel;
-            cache_ctrl_wmask = graphite_vram_addr[0] ? {{2{graphite_vram_wr}}, 2'b0} : {2'b0, {2{graphite_vram_wr}}};
-            //cache_ctrl_wmask = {4{graphite_vram_wr}};
+            // Clear pairs set the mask to all four bytes. A draw covers the
+            // halfword selected by addr[0], which is what the mask carries.
+            cache_ctrl_wmask = graphite_vram_wr ? graphite_vram_mask : 4'b0;
         end else
 `endif // VIDEO_GRAPHITE
         begin
@@ -967,6 +970,11 @@ module soc_top #(
          .clk(clk_cpu),
          .mreq(cache_ctrl_mreq), 
          .wmask(cache_ctrl_wmask),
+`ifdef VIDEO_GRAPHITE
+         .line_wr(gpu_active && graphite_vram_line),
+`else
+         .line_wr(1'b0),
+`endif
          .ready(cache_ready),
          .accept(cache_accept), 
          .ddr_din(sys_DOUT), 

@@ -35,7 +35,7 @@ SRC = bram32bit.v \
 all: sim
 
 clean:
-	rm -rf obj_dir obj_tb_sdram
+	rm -rf obj_dir obj_tb_sdram obj_tb_clear
 	rm -f firmware.hex
 	rm -f program.hex
 
@@ -61,4 +61,15 @@ dump: firmware sim
 	ln -f -s $(PROGRAM) .
 	obj_dir/Vtop --headless
 
-.PHONY: all clean firmware sim run dump test_sdram
+# Command-processor clear beats plus the cache line-install path.
+test_clear:
+	$(VERILATOR) -cc --exe --build -j 4 --top-module tb_fast_clear -Mdir obj_tb_clear \
+		-CFLAGS "-std=c++17 -O2" \
+		-I.. -I../../external/graphite/rtl \
+		tb_fast_clear.sv tb_fast_clear.cpp \
+		../cache_controller.sv ../bram32bit.v ../bram_true2p_2clk.v \
+		../../external/graphite/rtl/graphite_command_processor.sv \
+		-Wno-PINMISSING -Wno-UNUSED -Wno-UNUSEDSIGNAL -Wno-WIDTH -Wno-TIMESCALEMOD
+	obj_tb_clear/Vtb_fast_clear
+
+.PHONY: all clean firmware sim run dump test_sdram test_clear

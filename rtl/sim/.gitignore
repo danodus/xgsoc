@@ -3,3 +3,4 @@ obj_dir
 firmware.hex
 program.hex
 obj_tb_sdram
+obj_tb_clear

@@ -16,7 +16,8 @@
 // A miss holds ready low until that line has been written into the array.
 // The address is latched once; later bus addresses are ignored until the
 // refill word is returned. The new tag is installed only after those beats
-// are in the array (see the refill state).
+// are in the array (see the refill state). A full-line store is the one
+// exception: line_wr skips the refill and installs the tag from the miss.
 
 module cache_controller (
     input  logic [25:0] addr,
@@ -25,6 +26,11 @@ module cache_controller (
     input  logic        clk,
     input  logic        mreq,
     input  logic [3:0]  wmask,
+    // Full-word store at the first byte of a line the master will overwrite.
+    // A clean victim is installed without reading SDRAM. A dirty victim is
+    // written back, then installed the same way. The master must store every
+    // word of that line before it is read or evicted.
+    input  logic        line_wr,
     // Registered. High for one cycle with dout for the address accepted
     // on the previous edge. Low for the whole miss.
     output logic        ready,
@@ -92,6 +98,7 @@ module cache_controller (
 
     logic        clear_beats = 1'b0;
     logic        do_write = 1'b0;
+    logic        skip_fill = 1'b0;
     logic [2:0]  arm_cnt = 3'd0;
     logic        saw_idle = 1'b0;
 
@@ -157,6 +164,12 @@ module cache_controller (
     logic [1:0] clear_sync = 2'b0;
     wire [31:0] ram_qa;
 
+    // A full-line store skips the refill. ST_FILL then installs the tag from
+    // the latched miss, the same way and set a refill would use, so the tag
+    // flops keep one write port.
+    wire line_store = line_wr && wmask == 4'hF && addr[7:0] == 8'h0;
+    wire fill_tag_install = (state == ST_FILL) && (skip_fill || (!ddr_rd && done_c));
+
     logic [14:0] victim_tag;
     always_comb begin
         case (victim)
@@ -191,6 +204,16 @@ module cache_controller (
 
         if (flush)
             flush_req <= 1'b1;
+
+        if (fill_tag_install) begin
+            case (fill_way)
+                2'd0: tag0[miss_addr[11:8]] <= {1'b1, miss_addr[25:12]};
+                2'd1: tag1[miss_addr[11:8]] <= {1'b1, miss_addr[25:12]};
+                2'd2: tag2[miss_addr[11:8]] <= {1'b1, miss_addr[25:12]};
+                default: tag3[miss_addr[11:8]] <= {1'b1, miss_addr[25:12]};
+            endcase
+            dirty[miss_addr[11:8]][fill_way] <= 1'b0;
+        end
 
         case (state)
             ST_LOOKUP: begin
@@ -227,12 +250,20 @@ module cache_controller (
                     burst_set <= set_idx;
                     waddr <= {victim_tag[13:0], set_idx};
                     do_write <= victim_dirty;
-                    clear_beats <= 1'b1;
                     ddr_rd <= 1'b0;
                     ddr_wr <= 1'b0;
                     arm_cnt <= 3'd0;
                     saw_idle <= 1'b0;
-                    state <= ST_ARM;
+                    // The whole line will be stored. Skip the refill; ST_FILL
+                    // installs the tag and REPLAY writes the missed word. A
+                    // dirty victim is written back first.
+                    skip_fill <= line_store;
+                    if (line_store && !victim_dirty) begin
+                        state <= ST_FILL;
+                    end else begin
+                        clear_beats <= 1'b1;
+                        state <= ST_ARM;
+                    end
                 end else begin
                     ready <= 1'b0;
                 end
@@ -294,7 +325,8 @@ module cache_controller (
                         state <= ST_FLUSH;
                     end else begin
                         clear_beats <= 1'b0;
-                        ddr_rd <= 1'b1;
+                        if (!skip_fill)
+                            ddr_rd <= 1'b1;
                         state <= ST_FILL;
                     end
                 end
@@ -302,24 +334,22 @@ module cache_controller (
 
             ST_FILL: begin
                 ready <= 1'b0;
-                if (!half_c)
-                    saw_idle <= 1'b1;
-                if (ddr_rd) begin
-                    if (saw_idle && half_c)
-                        ddr_rd <= 1'b0;
-                end else if (done_c) begin
-                    // The new tag is installed only after the refill data is
-                    // in the array. Installing it earlier would hit this way
-                    // and return the victim's old line.
-                    case (fill_way)
-                        2'd0: tag0[miss_addr[11:8]] <= {1'b1, miss_addr[25:12]};
-                        2'd1: tag1[miss_addr[11:8]] <= {1'b1, miss_addr[25:12]};
-                        2'd2: tag2[miss_addr[11:8]] <= {1'b1, miss_addr[25:12]};
-                        default: tag3[miss_addr[11:8]] <= {1'b1, miss_addr[25:12]};
-                    endcase
-                    dirty[miss_addr[11:8]][fill_way] <= 1'b0;
-                    ddr_rd <= 1'b0;
+                if (skip_fill) begin
+                    skip_fill <= 1'b0;
                     state <= ST_REPLAY;
+                end else begin
+                    if (!half_c)
+                        saw_idle <= 1'b1;
+                    if (ddr_rd) begin
+                        if (saw_idle && half_c)
+                            ddr_rd <= 1'b0;
+                    end else if (done_c) begin
+                        // The new tag is installed only after the refill data
+                        // is in the array. Installing it earlier would hit
+                        // this way and return the victim's old line.
+                        ddr_rd <= 1'b0;
+                        state <= ST_REPLAY;
+                    end
                 end
             end
 
