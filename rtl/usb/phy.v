@@ -6,7 +6,9 @@
 
 `default_nettype none
 
-module PHY (
+module PHY #(
+    parameter DIFF_RX = 1
+) (
       input           clk_i,
       input           rst_i,
 
@@ -75,8 +77,9 @@ module PHY (
   wire   in_dp_w = is_LS ? usb_fpga_dn : usb_fpga_dp;
   wire   in_dn_w = is_LS ? usb_fpga_dp : usb_fpga_dn;
 
-  // differential input (use single-ended fall back if not available)
-  //wire in_rx_w = (in_dp_w == 1'b1 && in_dn_w == 1'b0) ? 1'b1 : 1'b0;
+  // DIFF_RX = 1 uses the board differential receiver (ULX3S): high when
+  // D+ is above D-. Low speed inverts, matching the line swap above.
+  // DIFF_RX = 0 decodes the single-ended pair instead (see below).
   wire in_rx_w = is_LS ? !usb_fpga_dif : usb_fpga_dif;
 
   //-----------------------------------------------------------------
@@ -102,10 +105,55 @@ module PHY (
     end
   end
 
-  wire rx_J       = rx_SE0 ? 1'b0 :  rxd_q;
-  wire rx_K       = rx_SE0 ? 1'b0 : ~rxd_q;
-  wire rx_SE0     = (!rx_dp_q & !rx_dn_q);
+  //-----------------------------------------------------------------
+  // Single-ended receive (DIFF_RX = 0, e.g. IcePi Zero)
+  //-----------------------------------------------------------------
+  //
+  // J and K are only decided when exactly one line is high. SE0, SE1,
+  // a slow crossover, or an idle line that sits near the input threshold
+  // all hold the previous decision instead of forcing a K.
+  //
+  // An SE0 is accepted only after it has been seen for several clocks (3
+  // at full speed, 8 at low speed), and released the same way. The data
+  // path is delayed by the same amount, so SE0 and the last data bit keep
+  // the relative timing they have with a differential receiver. Without
+  // that, the EOP arrives before the final bit is sampled and the byte is
+  // reported after RX active has dropped.
+
+  wire se_slow  = is_LS | is_PRE;
+  wire se_valid = rx_dp_q ^ rx_dn_q;
+  wire se0_now  = !rx_dp_q & !rx_dn_q;
+
+  reg       se_hold;       // last J/K decision (1 = J)
+  reg [7:0] se_sh;         // se_sh[k-1] = se_hold delayed by k clocks
+  reg [7:0] se0_win;       // recent se0_now samples
+  reg       se0_q;         // debounced SE0
+
+  wire se0_set = se_slow ? (&se0_win[7:0]) : (&se0_win[2:0]);
+  wire se0_clr = se_slow ? ~(|se0_win[7:0]) : ~(|se0_win[2:0]);
+
+  always @(posedge clk_i or posedge rst_i) begin
+    if (rst_i) begin
+      se_hold <= 1'b0;
+      se_sh   <= 8'b0;
+      se0_win <= 8'b0;
+      se0_q   <= 1'b0;
+    end else begin
+      if (se_valid) se_hold <= rx_dp_q;
+      se_sh   <= {se_sh[6:0], se_hold};
+      se0_win <= {se0_win[6:0], se0_now};
+      if (se0_set)      se0_q <= 1'b1;
+      else if (se0_clr) se0_q <= 1'b0;
+    end
+  end
+
+  wire se_rxd = se_slow ? se_sh[7] : se_sh[2];
+
+  wire rx_SE0     = DIFF_RX ? (!rx_dp_q & !rx_dn_q) : se0_q;
+  wire rx_d       = DIFF_RX ? rxd_q : se_rxd;
   wire rx_SE1     = (rx_dp_q & rx_dn_q); // invalid
+  wire rx_J       = rx_SE0 ? 1'b0 :  rx_d;
+  wire rx_K       = rx_SE0 ? 1'b0 : ~rx_d;
 
   //-----------------------------------------------------------------
   // TX free-running clock and RX PLL clock
@@ -171,7 +219,7 @@ module PHY (
   // helper booleans
   //
   wire tx_toggle = ~shiftreg[0] | stuff_bit;
-  wire rx_toggle = (prev_bit ^ rxd_q) & bit_tick;
+  wire rx_toggle = (prev_bit ^ rx_d) & bit_tick;
   wire send_SOF  = (utmi_data_out_i==PID_SOF);
   wire is_LS_sof = utmi_txvalid_i & is_LS & send_SOF;
   
@@ -221,7 +269,7 @@ module PHY (
       // Handle states that are not sync'ed on the bit clock
       //
       if (state==S_IDLE) begin
-        prev_bit   <= rxd_q;
+        prev_bit   <= rx_d;
         rx_mode    <= ~(utmi_txvalid_i | utmi_reset_assert);
         saw_sync_J <= 1'b0;
         ones_count <= 3'd1;
@@ -250,7 +298,7 @@ module PHY (
       // Handle state that are synced to the bit clock
       //
       else if (bit_tick) begin
-        prev_bit <= rxd_q;
+        prev_bit <= rx_d;
         case (state)
 
         // detect sync pattern KJKJKJKK

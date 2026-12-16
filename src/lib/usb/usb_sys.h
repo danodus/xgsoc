@@ -54,6 +54,8 @@ struct task {
     uint8_t      prt_speed;
     uint8_t      dummy;
 
+    volatile uint32_t *usbh;
+
     uint8_t      addr;
     uint8_t      state;
     uint32_t     when;
@@ -86,7 +88,7 @@ enum { dev_init = 0, dev_stall = 255 };
 // prn.c
 void   prn_all(TASK *task);
 // task.c
-void   root_config(int speed, int enable_sof);
+void   root_config(volatile uint32_t *usbh, int speed, int enable_sof);
 TASK  *clr_task(TASK *task);
 TASK  *new_task(void);
 // req.c

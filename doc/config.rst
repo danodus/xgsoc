@@ -76,17 +76,18 @@ HW_CONFIG
 
 Read:
 
-======= ============================
+======= ========================================
 Field   Description
-======= ============================
+======= ========================================
 [0]     Is video available?
 [1]     Is PS/2 keyboard available?
 [2]     Is PS/2 mouse available?
 [3]     Is USB host available?
 [4]     Is Graphite available?
 [5]     Is HDMI PCM audio available?
+[7:6]   Number of USB host controllers available
 [31]    Is simulation?
-======= ============================
+======= ========================================
 
 Write: -
 

@@ -85,12 +85,25 @@ ifneq (,$(findstring v,$(CONF)))
 
 endif
 
-ifneq (,$(findstring k,$(CONF)))
-  DEFINES += -DPS2_KBD
-endif
+# USB host uses the PS/2 sockets. 'U' is both connectors. 'u' is connector 0
+# only, so a PS/2 mouse can stay on connector 1. 'U' wins if both are set.
+ifneq (,$(findstring U,$(CONF)))
+  DEFINES += -DUSB -DUSB_DUAL
+  SRC += ../usb/phy.v ../usb/regs.v ../usb/sie.v
+else ifneq (,$(findstring u,$(CONF)))
+  DEFINES += -DUSB
+  SRC += ../usb/phy.v ../usb/regs.v ../usb/sie.v
+  ifneq (,$(findstring m,$(CONF)))
+    DEFINES += -DPS2_MOUSE
+  endif
+else
+  ifneq (,$(findstring k,$(CONF)))
+    DEFINES += -DPS2_KBD
+  endif
 
-ifneq (,$(findstring m,$(CONF)))
-  DEFINES += -DPS2_MOUSE
+  ifneq (,$(findstring m,$(CONF)))
+    DEFINES += -DPS2_MOUSE
+  endif
 endif
 
 ifneq (,$(findstring v,$(CONF)))

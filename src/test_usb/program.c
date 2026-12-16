@@ -7,8 +7,12 @@
 #include <stdio.h>
 #include <string.h>
 
-volatile uint32_t *usbh = (volatile uint32_t *)(0xE0000040);
 int sim;
+
+static volatile uint32_t *usb_base(unsigned int port)
+{
+    return (volatile uint32_t *)(port == 0 ? 0xE0000040u : 0xE00000C0u);
+}
 
 void wait_ms(uint32_t ms)
 {
@@ -23,7 +27,7 @@ uint32_t now_ms(void)
 
 // Put the root port into reset mode
 //
-void root_reset(void)
+void root_reset(volatile uint32_t *usbh)
 {
     // UTMI+ reset is: opmode = 2, termselect = 0, xcvrselect = 0
     // and DP+DM pulldown = 1.
@@ -32,7 +36,7 @@ void root_reset(void)
 
 // Configure the root port: set speed and SOF generation
 //
-void root_config(int speed, int enable_sof)
+void root_config(volatile uint32_t *usbh, int speed, int enable_sof)
 {
     uint32_t val;
 
@@ -41,6 +45,12 @@ void root_config(int speed, int enable_sof)
     if (enable_sof) val |= CTL_SOF_EN;
 
     usbh[REG_CTRL] = val;
+
+    // TX_FLSH holds the TX FIFO in reset for about a dozen CPU clocks
+    // (rtl/usb/regs.v). FIFO writes inside that window are dropped silently,
+    // so the SETUP bytes that follow must not start before it has ended.
+    for (volatile int i = 0; i < 32; i++)
+        ;
 }
 
 // Manage the TASK pool. There is one task per USB cable and it holds data
@@ -82,19 +92,30 @@ TASK *clr_task(TASK *task)
 //
 static void check_root(TASK *task)
 {
-    // device disconnected?
+    volatile uint32_t *usbh = task->usbh;
+
+    // Nothing attached. Arm the port once, then return so another root
+    // can be polled. A disconnect drops back to this wait.
     if ((usbh[REG_STAT] & STAT_DETECT) == 0) {
-        task = clr_task(task);
-        root_config(1, 0);
-        task->prt_flags = ROOT_PORT|PRT_POWER;
+        if (task->prt_flags & (PRT_CONNECT|PRT_RESET|PRT_ENABLED|PRT_STALL)) {
+            volatile uint32_t *regs = usbh;
+            task = clr_task(task);
+            root_config(regs, 1, 0);
+            task->prt_flags = ROOT_PORT|PRT_POWER;
+            task->usbh = regs;
+            task->state = 1;
+        } else if (task->state == 0) {
+            root_config(usbh, 1, 0);
+            task->state = 1;
+        }
+        return;
     }
-    
+
     // connected and nothing to do?
     if (task->prt_flags & (PRT_STALL|PRT_ENABLED)) return;
     
     // wait for connection
     if ((task->prt_flags & (PRT_POWER|PRT_CONNECT)) == PRT_POWER) {
-        while ((usbh[REG_STAT] & STAT_DETECT) == 0) ;
         task->prt_speed  = (usbh[REG_STAT] & 1) ? SPEED_FS : SPEED_LS;
         task->prt_flags |= PRT_CONNECT;
         printf("device connect, speed = %x\n", task->prt_speed);
@@ -103,9 +124,9 @@ static void check_root(TASK *task)
     
     // reset port / device
     if ((task->prt_flags & (PRT_CONNECT|PRT_RESET)) == PRT_CONNECT) {
-        root_reset();
+        root_reset(usbh);
         wait_ms(50);
-        root_config(task->prt_speed, (sim ? 0 : 1));
+        root_config(usbh, task->prt_speed, (sim ? 0 : 1));
         task->prt_flags |= PRT_RESET;
     }
 
@@ -120,19 +141,26 @@ static void check_root(TASK *task)
 
 void main()
 {
-    printf("USB Test\n");
+    TASK *task;
+    // CONFIG4[7:6] is the number of host controllers in this bitstream.
+    unsigned int ports = (MEM_READ(CONFIG4) >> 6) & 3u;
 
-    TASK *root, *task;
+    if (ports > 2u)
+        ports = 2u;
+    printf("USB Test (%u %s)\n", ports, ports == 1u ? "port" : "ports");
 
     sim = 0;
 
-    // Initialise the 'tasks' table and set up root task
+    // Initialise the 'tasks' table and set up one root task per host port.
     for(int i=0; i<MAX_TASK; i++) {
         tasks[i].req = &requests[i];
         clr_task(&tasks[i]);
     }
-    root = new_task();
-    root->prt_flags = ROOT_PORT|PRT_POWER;
+    for (unsigned int p = 0; p < ports; p++) {
+        TASK *root = new_task();
+        root->prt_flags = ROOT_PORT|PRT_POWER;
+        root->usbh = usb_base(p);
+    }
 
     // Event loop
     while(1) {

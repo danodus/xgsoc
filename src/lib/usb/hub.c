@@ -83,6 +83,7 @@ void drv_hub(TASK *task, uint8_t *data)
         for(i=1; i <= cnfg->nports; i++) {
             port = new_task();
             port->prt_flags = HUB_PORT;
+            port->usbh = task->usbh;
             cnfg->port[i] = port;
         }
         task->state = get_status;
@@ -117,6 +118,7 @@ void drv_hub(TASK *task, uint8_t *data)
             printf("port %x powered down\n", idx);
             clr_task(port);
             port->prt_flags = HUB_PORT;
+            port->usbh = task->usbh;
             setup_req(task, (SU_OUT|SU_CLS|SU_OTHER), CLR_FEAT, POWER, idx, 0);
             task->state = cmd_wait;
             return;

@@ -98,7 +98,8 @@ ifneq (,$(findstring m,$(CONF)))
   DEFINES += -DPS2_MOUSE
 endif
 
-ifneq (,$(findstring u,$(CONF)))
+# One host connector. Uppercase U is the same port.
+ifneq (,$(findstring u,$(CONF))$(findstring U,$(CONF)))
   DEFINES += -DUSB
 endif
 

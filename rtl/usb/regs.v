@@ -321,7 +321,7 @@ module REGS (
     .rd_empty ()
   );
 
-  AFIFO #(.DW(8), .AW(6)) fifo_rx (
+  AFIFO #(.DW(8), .AW(6), .FWFT(1)) fifo_rx (
     .wr_clk   (clk_usb),
     .wr_rst   (rst_usb_i),
     .wr_flush (rx_flush_hold),
@@ -595,11 +595,20 @@ module level_sync (
 
 endmodule
 
-// Dual-clock FIFO. A pop registers the head byte, matching the original
-// single-clock FIFO: the byte is visible on the cycle after pop.
+// Dual-clock FIFO.
+//
+// FWFT = 0: a pop registers the head byte, matching the original
+// single-clock FIFO: the byte is visible on the cycle after pop. The SIE
+// reads the TX FIFO this way.
+//
+// FWFT = 1: the head byte is always on rd_data, and a pop advances to the
+// next one. The CPU reads the RX FIFO this way: soc_top registers the I/O read
+// data at the end of the address cycle and pops in the ack cycle, so the byte
+// has to be visible before the pop.
 module AFIFO #(
   parameter DW = 8,
-  parameter AW = 6
+  parameter AW = 6,
+  parameter FWFT = 0
   ) (
   input              wr_clk,
   input              wr_rst,
@@ -684,6 +693,13 @@ module AFIFO #(
   assign wr_full  = wr_hold | wr_full_cmp;
   assign rd_empty = rd_hold | rd_empty_cmp;
 
+  // With FWFT the read port is addressed with the pointer the FIFO will have
+  // after this clock, and enabled every clock, so rd_data tracks the head.
+  wire [AW:0] rbin_nxt  = rd_hold ? {(AW+1){1'b0}} :
+                          rd_do   ? rbin + {{AW{1'b0}}, 1'b1} : rbin;
+  wire [AW-1:0] rd_addr = FWFT ? rbin_nxt[AW-1:0] : rbin[AW-1:0];
+  wire          rd_en   = FWFT ? 1'b1 : rd_do;
+
   bram_true2p_2clk #(
     .data_width(DW),
     .addr_width(AW)
@@ -691,13 +707,13 @@ module AFIFO #(
     .data_in_a (wr_data),
     .data_in_b ({DW{1'b0}}),
     .addr_a    (wbin[AW-1:0]),
-    .addr_b    (rbin[AW-1:0]),
+    .addr_b    (rd_addr),
     .we_a      (wr_do),
     .we_b      (1'b0),
     .clk_a     (wr_clk),
     .clk_b     (rd_clk),
     .clken_a   (1'b1),
-    .clken_b   (rd_do),
+    .clken_b   (rd_en),
     .data_out_a(),
     .data_out_b(rd_data)
   );

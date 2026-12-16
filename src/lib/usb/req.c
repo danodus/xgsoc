@@ -7,13 +7,13 @@
 
 #include <stdio.h>
 
-extern uint32_t *usbh;
 uint32_t now_ms(void);
 void wait_ms(uint32_t ms);
 
 static int out_txn(REQ *req, int want_hs)
 {
     //printf("out_txn()\n");
+    volatile uint32_t *usbh = req->task->usbh;
     uint32_t i, token, len;
     uint8_t *tx = req->buf;
 
@@ -58,6 +58,7 @@ static int out_txn(REQ *req, int want_hs)
 static int in_txn(REQ *req, int want_hs)
 {
     //printf("in_txn()\n");
+    volatile uint32_t *usbh = req->task->usbh;
     uint32_t i, token, len;
     uint8_t *rx = req->buf;
     
@@ -116,9 +117,10 @@ static int in_txn(REQ *req, int want_hs)
 
 static int do_txn(REQ *req, int want_hs)
 {
+    volatile uint32_t *usbh = req->task->usbh;
     int      speed = req->task->prt_speed;
 
-    root_config(speed, usbh[REG_CTRL] & 0x1);
+    root_config(usbh, speed, usbh[REG_CTRL] & 0x1);
     if (req->pid == PID_IN) {
         return in_txn(req, want_hs);
     } else {
@@ -186,6 +188,11 @@ void do_request_step(REQ *req)
             req->resp = REQ_OK;
             return;
         }
+
+        // NAK and timeout are routine; report anything else with the raw status
+        if (req->resp != PID_NAK && req->resp != REQ_TIMEOUT)
+            printf("USB txn failed: stage=%x pid=%x resp=%x rxsts=%x\n",
+                   req->state, req->pid, req->resp, (unsigned)task->usbh[REG_RXSTS]);
 
         // immediate stop after a STALL is received
         if (req->resp == PID_STALL) {

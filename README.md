@@ -86,7 +86,8 @@ The PS/2 keyboard and PS/2 mouse must be connected to USB1 and USB2 respectively
 | g          | Graphite              |
 | k          | PS/2 Keyboard         |
 | m          | PS/2 Mouse            |
-| u          | USB Host              |
+| u          | USB host, one port. On IcePi Zero this is the keyboard connector and overrides `k`. `m` can stay on the mouse connector. On ULX3S, `u` and `U` are the same single port |
+| U          | USB host, both IcePi Zero connectors. Overrides `k` and `m`. On ULX3S this is the same as `u` |
 | a          | HDMI PCM audio        |
 
 By default, the configuration is `bvgkma`.
@@ -140,7 +141,7 @@ The following programs are available:
 | lua             | Lua language                                        | `b`           |
 | test_ps2_kbd    | Test PS/2 keyboard                                  | `bk`          |
 | test_ps2_mouse  | Test PS/2 mouse                                     | `bm`          |
-| test_usb        | Test USB host                                       | `bu`          |
+| test_usb        | Test USB host. On IcePi Zero, `u` is one host on the keyboard connector (`k` is dropped, `m` still fits) and `U` is both connectors (`k` and `m` are dropped). ULX3S has one host, so `u` and `U` are the same there | `bu`          |
 | test_video      | Test video display                                  | `bv`          |
 | test_graphite   | Test graphite subsystem                             | `bvg`         |
 | test_audio      | Stereo PCM tone on HDMI (440 Hz / 880 Hz)           | `bva`         |
@@ -165,5 +166,4 @@ Press a key when completed. The SD card image will automatically be read and exe
 
 - The SoC is based on the Oberon project for the ULX3S available here: https://github.com/emard/oberon
 - The RISC-V processor is based on Icicle available here: https://github.com/grahamedgecombe/icicle/tree/v1
-- The RISC-V processor FPU is based on FemtoRV PetitBateau available here: https://github.com/BrunoLevy/learn-fpga/tree/master/FemtoRV/RTL/PROCESSOR
 - The USB host is based on usb_host available here: https://gitlab.com/pnru/usb_host

@@ -12,12 +12,19 @@ module icepi_zero_top(
     input  wire logic [1:0] button,
     output      logic [4:0] led,
 
-    // USB
+    // USB connectors. Without USB, connector 0 is the PS/2 keyboard and
+    // connector 1 is the PS/2 mouse. USB host takes connector 0, and
+    // USB_DUAL also takes connector 1.
     output      logic [1:0] usb_pull_dp, usb_pull_dn,
+`ifdef USB
+    inout       logic  \usb_dp[0] ,
+    inout       logic  \usb_dn[0] ,
+`else
     input wire  logic  \usb_dp[0] ,  // ps/2 keyboard clock
     input wire  logic  \usb_dn[0] ,  // ps/2 keyboard data
-    inout       logic  \usb_dp[1] ,  // ps/2 mouse clock
-    inout       logic  \usb_dn[1] ,  // ps/2 mouse data
+`endif
+    inout       logic  \usb_dp[1] ,  // ps/2 mouse clock, or USB host port 1
+    inout       logic  \usb_dn[1] ,  // ps/2 mouse data, or USB host port 1
 
     // USB Slave (FT231x) interface 
     output      logic usb_tx,
@@ -52,8 +59,16 @@ module icepi_zero_top(
     assign \sd_dat[1] = 1'b1;
     assign \sd_dat[2] = 1'b1;
 
-	assign usb_pull_dp = 2'b11; 	// pull USB D+ to +3.3V through 1.5K resistor
-	assign usb_pull_dn = 2'b11; 	// pull USB D- to +3.3V through 1.5K resistor
+`ifdef USB_DUAL
+    // Both pull pairs are driven by the host PHYs.
+`elsif USB
+    // Port 0 pull pins are driven by the host PHY. Port 1 stays a device pull-up.
+    assign usb_pull_dp[1] = 1'b1;
+    assign usb_pull_dn[1] = 1'b1;
+`else
+    assign usb_pull_dp = 2'b11; // pull USB D+ to +3.3V through 1.5K resistor
+    assign usb_pull_dn = 2'b11; // pull USB D- to +3.3V through 1.5K resistor
+`endif
 
 `ifdef VIDEO
 `ifdef VIDEO_720P
@@ -122,6 +137,13 @@ module icepi_zero_top(
     soc_top #(
         .FREQ_HZ(25_000_000),
         .BAUD_RATE(1_000_000)
+`ifdef USB_DUAL
+        , .USB_PORTS(2)
+        , .USB_DIFF_RX(0)
+`elsif USB
+        , .USB_PORTS(1)
+        , .USB_DIFF_RX(0)
+`endif
     ) soc_top(
         .clk_cpu(clk_cpu),
         .clk_sdram(clk_sdram),
@@ -167,6 +189,19 @@ module icepi_zero_top(
         .ps2clkb_io(\usb_dp[1] ), // mouse clock
         .ps2datb_io(\usb_dn[1] ), // mouse data
 `endif // PS2_MOUSE
+`ifdef USB_DUAL
+        .usb_fpga_dp(2'b00),
+        .usb_fpga_bd_dp({\usb_dp[1] , \usb_dp[0] }),
+        .usb_fpga_bd_dn({\usb_dn[1] , \usb_dn[0] }),
+        .usb_fpga_pu_dp(usb_pull_dp),
+        .usb_fpga_pu_dn(usb_pull_dn),
+`elsif USB
+        .usb_fpga_dp(1'b0),
+        .usb_fpga_bd_dp(\usb_dp[0] ),
+        .usb_fpga_bd_dn(\usb_dn[0] ),
+        .usb_fpga_pu_dp(usb_pull_dp[0]),
+        .usb_fpga_pu_dn(usb_pull_dn[0]),
+`endif // USB
         // SDRAM
         .sdram_cas_n_o(sdram_casn),
         .sdram_ras_n_o(sdram_rasn),

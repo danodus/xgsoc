@@ -31,7 +31,9 @@ CONNECTION WITH THE DEALINGS IN OR USE OR PERFORMANCE OF THE SOFTWARE.
 module soc_top #(
     parameter FREQ_HZ = 25_000_000,
     parameter BAUD_RATE = 115_200,
-    parameter DEFAULT_FB_ADDRESS = 32'h1000000
+    parameter DEFAULT_FB_ADDRESS = 32'h1000000,
+    parameter USB_PORTS = 1,
+    parameter USB_DIFF_RX = 1
 ) (
     input  wire logic        clk_cpu,
     input  wire logic        clk_sdram,
@@ -79,12 +81,12 @@ module soc_top #(
     inout       logic        ps2datb_io,
 `endif // PS/2 mouse
 `ifdef USB
-    // USB
-    input  wire logic        usb_fpga_dp,     // D differential in
-    inout  wire logic        usb_fpga_bd_dp,  // D+
-    inout  wire logic        usb_fpga_bd_dn,  // D-
-    inout  wire logic        usb_fpga_pu_dp,  // 1 = 1.5K up, 0 = 15K down, z = float
-    inout  wire logic        usb_fpga_pu_dn,  // 1 = 1.5K up, 0 = 15K down, z = float
+    // USB host, one bit per root port. Port 0 is at 0xE0000040.
+    input  wire logic [USB_PORTS-1:0] usb_fpga_dp,     // D differential in
+    inout  wire logic [USB_PORTS-1:0] usb_fpga_bd_dp,  // D+
+    inout  wire logic [USB_PORTS-1:0] usb_fpga_bd_dn,  // D-
+    inout  wire logic [USB_PORTS-1:0] usb_fpga_pu_dp,  // 1 = 1.5K up, 0 = 15K down, z = float
+    inout  wire logic [USB_PORTS-1:0] usb_fpga_pu_dn,  // 1 = 1.5K up, 0 = 15K down, z = float
 `endif // USB
     // SDRAM
     output      logic        sdram_cas_n_o,
@@ -113,7 +115,11 @@ module soc_top #(
     // 12 PS2 mouse data / --
     // 13 PS2 mouse status / --
     // 14 hw configuration / --
+    //    [0] video [1] ps2 kbd [2] ps2 mouse [3] usb [4] graphite [5] audio
+    //    [7:6] usb host port count [31] simulation
     // 15 PCM sample / PCM status
+    // 16-31 USB host port 0 (0xE0000040)
+    // 48-63 USB host port 1 (0xE00000C0), present when USB_PORTS > 1
     // 32 zoom / zoom ([1:0]: 0 native, 1 half, 2 quarter)
     // 33 mtimecmp[31:0] / mtimecmp[31:0]
     // 34 mtimecmp[63:32] / mtimecmp[63:32]
@@ -122,6 +128,7 @@ module soc_top #(
     // Palette RAM is 256 RGB565 halfwords at 0xE0010000, not in this register file.
 
     logic is_simulation, is_graphite_avail, is_usb_avail, is_ps2_mouse_avail, is_ps2_kbd_avail, is_video_avail, is_audio_avail;
+    logic [1:0] usb_port_count;
 `ifndef SYNTHESIS
     assign is_simulation = 1;
 `else
@@ -134,8 +141,10 @@ module soc_top #(
 `endif
 `ifdef USB
     assign is_usb_avail = 1;
+    assign usb_port_count = USB_PORTS[1:0];
 `else
     assign is_usb_avail = 0;
+    assign usb_port_count = 2'd0;
 `endif
 `ifdef PS2_KBD
     assign is_ps2_kbd_avail = 1;
@@ -481,13 +490,10 @@ module soc_top #(
 `endif // PS2_MOUSE
 
 `ifdef USB
-    // USB host PHY + SIE hardware
-    logic [31:0] sie_di;
-
-    logic utmi_txvalid, utmi_txready, utmi_rxvalid, utmi_rxactive, utmi_rxerror;
-    logic utmi_termselect, utmi_dppulldown, utmi_dmpulldown;
-    logic [1:0] utmi_linestate, utmi_op_mode, utmi_xcvrselect;
-    logic [7:0] utmi_data_out, utmi_data_in;
+    // One PHY and one register/SIE block per root port. Both share clk_usb.
+    logic [31:0] sie_di [0:USB_PORTS-1];
+    logic [31:0] sie_di_mux;
+    logic [USB_PORTS-1:0] usb_intr_p;
 
     // Release reset in the USB clock domain. rst_n is synchronous to clk_cpu.
     logic [1:0] usb_rst_sync;
@@ -499,64 +505,89 @@ module soc_top #(
     end
     wire rst_usb = ~usb_rst_sync[1];
 
-    PHY utmi_phy (
-        .clk_i(clk_usb),
-        .rst_i(rst_usb),
+    generate
+        for (genvar gi = 0; gi < USB_PORTS; gi = gi + 1) begin : usb_host
+            logic utmi_txvalid, utmi_txready, utmi_rxvalid, utmi_rxactive, utmi_rxerror;
+            logic utmi_termselect, utmi_dppulldown, utmi_dmpulldown;
+            logic [1:0] utmi_linestate, utmi_op_mode, utmi_xcvrselect;
+            logic [7:0] utmi_data_out, utmi_data_in;
+            // Port 0: adr[7:6] == 01 (words 16-31). Port 1: adr[7:6] == 11 (words 48-63).
+            wire port_sel = io_page & adr[6] & ((gi == 0) ? ~adr[7] : adr[7]);
 
-        .utmi_data_out_i(utmi_data_out),
-        .utmi_txvalid_i(utmi_txvalid),
-        .utmi_txready_o(utmi_txready),
+            PHY #(
+                .DIFF_RX(USB_DIFF_RX)
+            ) utmi_phy (
+                .clk_i(clk_usb),
+                .rst_i(rst_usb),
 
-        .utmi_data_in_o(utmi_data_in),
-        .utmi_rxvalid_o(utmi_rxvalid),
-        .utmi_rxactive_o(utmi_rxactive),
-        .utmi_rxerror_o(utmi_rxerror),
-        .utmi_linestate_o(utmi_linestate),
+                .utmi_data_out_i(utmi_data_out),
+                .utmi_txvalid_i(utmi_txvalid),
+                .utmi_txready_o(utmi_txready),
 
-        .utmi_op_mode_i(utmi_op_mode),
-        .utmi_xcvrselect_i(utmi_xcvrselect),
-        .utmi_termselect_i(utmi_termselect),
-        .utmi_dppulldown_i(utmi_dppulldown),
-        .utmi_dmpulldown_i(utmi_dmpulldown),
+                .utmi_data_in_o(utmi_data_in),
+                .utmi_rxvalid_o(utmi_rxvalid),
+                .utmi_rxactive_o(utmi_rxactive),
+                .utmi_rxerror_o(utmi_rxerror),
+                .utmi_linestate_o(utmi_linestate),
 
-        .usb_fpga_dif(usb_fpga_dp),
-        .usb_fpga_dp(usb_fpga_bd_dp),
-        .usb_fpga_dn(usb_fpga_bd_dn),
-        .usb_fpga_pu_dp(usb_fpga_pu_dp),
-        .usb_fpga_pu_dn(usb_fpga_pu_dn)
-    );
+                .utmi_op_mode_i(utmi_op_mode),
+                .utmi_xcvrselect_i(utmi_xcvrselect),
+                .utmi_termselect_i(utmi_termselect),
+                .utmi_dppulldown_i(utmi_dppulldown),
+                .utmi_dmpulldown_i(utmi_dmpulldown),
 
-    REGS usb_regs (
-        .clk_cpu(clk_cpu),
-        .clk_usb(clk_usb),
-        .rst_i(~rst_n),
-        .rst_usb_i(rst_usb),
-        .led_o(),
+                .usb_fpga_dif(usb_fpga_dp[gi]),
+                .usb_fpga_dp(usb_fpga_bd_dp[gi]),
+                .usb_fpga_dn(usb_fpga_bd_dn[gi]),
+                .usb_fpga_pu_dp(usb_fpga_pu_dp[gi]),
+                .usb_fpga_pu_dn(usb_fpga_pu_dn[gi])
+            );
 
-        .m_sel(io_page & adr[6]),
-        .m_addr(adr[5:2]),
-        .m_data_i(outbus),
-        .m_data_o(sie_di),
-        .m_rd(rd),
-        .m_wr(wr),
-        .m_intr_o(usb_intr),
+            REGS usb_regs (
+                .clk_cpu(clk_cpu),
+                .clk_usb(clk_usb),
+                .rst_i(~rst_n),
+                .rst_usb_i(rst_usb),
+                .led_o(),
 
-        .utmi_data_in_i(utmi_data_in),
-        .utmi_rxvalid_i(utmi_rxvalid),
-        .utmi_rxactive_i(utmi_rxactive),
-        .utmi_rxerror_i(utmi_rxerror),
-        .utmi_linestate_i(utmi_linestate),
+                .m_sel(port_sel),
+                .m_addr(adr[5:2]),
+                .m_data_i(outbus),
+                .m_data_o(sie_di[gi]),
+                // One pulse per access. The CPU holds the address through the
+                // ack cycle, so a bare rd/wr would push and pop twice.
+                .m_rd(rd & io_beat),
+                .m_wr(wr & io_beat),
+                .m_intr_o(usb_intr_p[gi]),
 
-        .utmi_data_out_o(utmi_data_out),
-        .utmi_txvalid_o(utmi_txvalid),
-        .utmi_txready_i(utmi_txready),
+                .utmi_data_in_i(utmi_data_in),
+                .utmi_rxvalid_i(utmi_rxvalid),
+                .utmi_rxactive_i(utmi_rxactive),
+                .utmi_rxerror_i(utmi_rxerror),
+                .utmi_linestate_i(utmi_linestate),
 
-        .utmi_op_mode_o(utmi_op_mode),
-        .utmi_xcvrselect_o(utmi_xcvrselect),
-        .utmi_termselect_o(utmi_termselect),
-        .utmi_dppulldown_o(utmi_dppulldown),
-        .utmi_dmpulldown_o(utmi_dmpulldown)
-    );
+                .utmi_data_out_o(utmi_data_out),
+                .utmi_txvalid_o(utmi_txvalid),
+                .utmi_txready_i(utmi_txready),
+
+                .utmi_op_mode_o(utmi_op_mode),
+                .utmi_xcvrselect_o(utmi_xcvrselect),
+                .utmi_termselect_o(utmi_termselect),
+                .utmi_dppulldown_o(utmi_dppulldown),
+                .utmi_dmpulldown_o(utmi_dmpulldown)
+            );
+        end
+    endgenerate
+
+    generate
+        if (USB_PORTS > 1) begin : usb_rdata_mux
+            assign sie_di_mux = adr[7] ? sie_di[1] : sie_di[0];
+        end else begin : usb_rdata_mux
+            assign sie_di_mux = sie_di[0];
+        end
+    endgenerate
+
+    assign usb_intr = |usb_intr_p;
 `endif // USB
 
 `ifdef VIDEO_FB
@@ -693,9 +724,9 @@ module soc_top #(
 `ifdef AUDIO
         (iowadr == 15) ? {31'b0, ~pcm_full} :
 `endif // AUDIO
-        (iowadr == 14) ? {is_simulation, 25'b0, is_audio_avail, is_graphite_avail, is_usb_avail, is_ps2_mouse_avail, is_ps2_kbd_avail, is_video_avail} :
+        (iowadr == 14) ? {is_simulation, 23'b0, usb_port_count, is_audio_avail, is_graphite_avail, is_usb_avail, is_ps2_mouse_avail, is_ps2_kbd_avail, is_video_avail} :
 `ifdef USB
-        (iowadr >= 16 && iowadr < 32) ? sie_di :
+        ((iowadr >= 16 && iowadr < 32) || (USB_PORTS > 1 && iowadr >= 48)) ? sie_di_mux :
 `endif // USB
 `ifdef VIDEO_FB
         (iowadr == 6'd32) ? {30'b0, zoom_req} :
