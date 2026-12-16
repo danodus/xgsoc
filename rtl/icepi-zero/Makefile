@@ -113,6 +113,13 @@ ifneq (,$(findstring a,$(CONF)))
 endif
 endif
 
+# C extension. RVC=1 (default) is RV32IMFC. RVC=0 is RV32IMF: compressed
+# encodings are illegal and instruction addresses are word-aligned.
+RVC ?= 1
+ifeq ($(RVC),0)
+  DEFINES += -DNO_RVC
+endif
+
 all: firmware top.bin
 
 clean:

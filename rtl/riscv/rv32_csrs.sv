@@ -142,8 +142,12 @@
 `define RV32_CSR_SRC_IMM 1'b0
 `define RV32_CSR_SRC_REG 1'b1
 
-/* MXL=32, I (bit 8), M (bit 12), F (bit 5), C (bit 2). */
+/* MXL=32, I (bit 8), M (bit 12), F (bit 5), and C (bit 2) unless NO_RVC. */
+`ifdef NO_RVC
+`define RV32_MISA_VALUE 32'h40001120 /* RV32IMF */
+`else
 `define RV32_MISA_VALUE 32'h40001124 /* RV32IMFC */
+`endif
 
 `define RV32_MCAUSE_MACHINE_SOFTWARE_INTERRUPT 4'b0011
 `define RV32_MCAUSE_MACHINE_TIMER_INTERRUPT    4'b0111
@@ -279,7 +283,11 @@ module rv32_csrs (
             `RV32_CSR_MHPMEVENT30:    read_value_out = 32'b0;
             `RV32_CSR_MHPMEVENT31:    read_value_out = 32'b0;
             `RV32_CSR_MSCRATCH:       read_value_out = mscratch;
+`ifdef NO_RVC
+            `RV32_CSR_MEPC:           read_value_out = {mepc[31:2], 2'b0};
+`else
             `RV32_CSR_MEPC:           read_value_out = {mepc, 1'b0};
+`endif
             `RV32_CSR_MCAUSE:         read_value_out = {mcause_interrupt, 27'b0, mcause_code};
             `RV32_CSR_MTVAL:          read_value_out = mtval;
             `RV32_CSR_MIP:            read_value_out = {20'b0, meip_in, 3'b0, mtip_in, 3'b0, msip_in, 3'b0};
@@ -422,7 +430,11 @@ module rv32_csrs (
                 trap_pc_out = mtvec_addr;
             end else if (mret_in) begin
                 trap_out = 1;
+`ifdef NO_RVC
+                trap_pc_out = {mepc[31:2], 2'b0};
+`else
                 trap_pc_out = {mepc, 1'b0};
+`endif
             end
         end
     end
@@ -431,7 +443,11 @@ module rv32_csrs (
         if (ce_i) begin
             if (interrupt_in && !stall_in) begin
                 /* The interrupted instruction is squashed and restarts after mret. */
+`ifdef NO_RVC
+                mepc <= {pc_in[31:2], 1'b0};
+`else
                 mepc <= pc_in[31:1];
+`endif
                 mcause_interrupt <= 1'b1;
                 mcause_code <= interrupt_cause;
                 mtval <= 32'b0;
@@ -447,7 +463,11 @@ module rv32_csrs (
                         `RV32_CSR_MIE:      {mie_meie, mie_mtie, mie_msie} <= {new_value[11], new_value[7], new_value[3]};
                         `RV32_CSR_MTVEC:    {mtvec_base, mtvec_mode} <= {new_value[31:2], new_value[0]};
                         `RV32_CSR_MSCRATCH: mscratch <= new_value;
+`ifdef NO_RVC
+                        `RV32_CSR_MEPC:     mepc <= {new_value[31:2], 1'b0};
+`else
                         `RV32_CSR_MEPC:     mepc <= new_value[31:1];
+`endif
                         `RV32_CSR_MCAUSE:   {mcause_interrupt, mcause_code} <= {new_value[31], new_value[3:0]};
                         `RV32_CSR_MTVAL:    mtval <= new_value;
                     endcase
@@ -460,7 +480,11 @@ module rv32_csrs (
                     fflags <= fflags | fflags_in;
 
                 if (exception_in) begin
+`ifdef NO_RVC
+                    mepc <= {pc_in[31:2], 1'b0};
+`else
                     mepc <= pc_in[31:1];
+`endif
                     mcause_interrupt <= 1'b0;
                     mcause_code <= exception_cause_in;
                     mstatus_mpie <= mstatus_mie;

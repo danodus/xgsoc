@@ -34,10 +34,15 @@ module rv32_branch_pc_mux (
     assign not_taken_pc = pc_in + pc_incr_in;
 
     assign pc = predicted_taken_in ? not_taken_pc : taken_pc;
-    assign pc_out = {pc[31:1], 1'b0};
-
+`ifdef NO_RVC
+    /* IALIGN=32. A halfword target is misaligned, and the redirect is word-aligned. */
+    assign pc_out = {pc[31:2], 2'b00};
+    assign misaligned_out = taken_pc[1:0] != 2'b00;
+`else
     /* C allows halfword instruction addresses. Only an odd target is misaligned. */
+    assign pc_out = {pc[31:1], 1'b0};
     assign misaligned_out = taken_pc[0] != 0;
+`endif
 endmodule
 
 module rv32_branch_unit (

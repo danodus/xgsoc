@@ -28,7 +28,7 @@ The documentation is available here: https://danodus.github.io/xgsoc/
 
 (*) Extract and add the `bin` directory to the path.
 
-Note: Tested with `oss-cad-suite-darwin-arm64-20251130` and `xpack-riscv-none-elf-gcc-14.2.0-3-darwin-arm64`.
+Note: Tested with `oss-cad-suite-darwin-arm64-20260901` and `xpack-riscv-none-elf-gcc-15.2.0-1-darwin-arm64`.
 
 # Getting Started
 
@@ -91,6 +91,8 @@ The PS/2 keyboard and PS/2 mouse must be connected to USB1 and USB2 respectively
 | a          | HDMI PCM audio        |
 
 By default, the configuration is `bvgkma`.
+
+The C extension is enabled by default (`RVC=1`, RV32IMFC). `RVC=0` builds an RV32IMF core: compressed encodings are illegal, and instruction addresses are word-aligned. The XGStation root Makefile passes `RVC=0`.
 
 The following video modes are available:
 | Video Mode     | Description        |

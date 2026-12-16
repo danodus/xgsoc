@@ -3,7 +3,9 @@
 
 `include "rv32_csrs.sv"
 `include "rv32_opcodes.sv"
+`ifndef NO_RVC
 `include "rv32_decompress.sv"
+`endif
 
 module rv32_fetch #(
     parameter RESET_VECTOR = 32'b0,
@@ -68,16 +70,18 @@ module rv32_fetch #(
     logic trap;
     logic [31:0] overwritten_pc;
 
+`ifndef NO_RVC
     /* Halfword left over from the previous word. Valid when pc[1] is set and
      * the instruction at pc starts with these bits. */
     logic residue_valid;
     logic [15:0] residue;
+    logic [15:0] comp_half;
+    logic [31:0] comp_instr;
+`endif
 
     logic need_fetch;
     logic absorb;
     logic [31:0] fetch_addr;
-    logic [15:0] comp_half;
-    logic [31:0] comp_instr;
     logic [31:0] issued_instr;
     logic [31:0] issued_len;
 
@@ -106,6 +110,16 @@ module rv32_fetch #(
     assign arm_xfer_hold = !branch_predicted_taken && !(need_fetch && instr_fault_in) &&
                            (opcode == `RV32_OPCODE_JAL || opcode == 7'b1100111);
 
+`ifdef NO_RVC
+    /* IALIGN=32. Every instruction is the word at pc, and pc advances by 4. */
+    always_comb begin
+        need_fetch = 1'b1;
+        fetch_addr = {pc[31:2], 2'b00};
+        absorb = 1'b0;
+        issued_instr = instr_read_value_in;
+        issued_len = 32'd4;
+    end
+`else
     rv32_decompress decompress (
         .instr_in(comp_half),
         .instr_out(comp_instr)
@@ -154,6 +168,7 @@ module rv32_fetch #(
             absorb = !instr_fault_in;
         end
     end
+`endif
 
     /* Residue supplies the saved halfword next cycle, so the request stays
      * high for the whole hit. Gating it on the returned data would loop ready
@@ -219,6 +234,10 @@ module rv32_fetch #(
     wire [29:0] seq_w2 = pc[31:2] + 30'd2;
     wire [31:0] branch_target = pc + branch_offset;
 
+`ifdef NO_RVC
+    wire next_in_same_word = 1'b0;
+    wire seq_res_32 = 1'b0;
+`else
     // Word where the instruction after this one starts.
     wire next_in_same_word = (issued_len == 32'd2) && !pc[1];
     // The instruction after this one starts at the high halfword; if that
@@ -227,6 +246,7 @@ module rv32_fetch #(
                          (!residue_valid && !pc[1] && instr_read_value_in[1:0] != 2'b11);
     wire seq_res_32 = seq_res_valid && (instr_read_value_in[17:16] == 2'b11) &&
                       opcode != 7'b0001111;
+`endif
 
     logic [29:0] adv_w;
     always_comb begin
@@ -248,8 +268,10 @@ module rv32_fetch #(
     initial begin
         pc = RESET_VECTOR;
         instr_out = `RV32_INSTR_NOP;
+`ifndef NO_RVC
         residue_valid = 1'b0;
         residue = 16'b0;
+`endif
         xfer_hold = 1'b0;
         fetch_warm = 1'b0;
     end
@@ -267,24 +289,31 @@ module rv32_fetch #(
                 overwrite_pc <= 0;
                 trap <= 0;
                 pc <= next_pc;
+`ifndef NO_RVC
                 residue_valid <= 1'b0;
+`endif
                 fetch_warm <= 1'b0;
             end else if (xfer_hold) begin
                 /* Park on the jump until its redirect (or an older one) arrives. */
                 fetch_warm <= 1'b0;
             end else if (!fetch_warm) begin
                 fetch_warm <= instr_read_out;
+`ifndef NO_RVC
             end else if (absorb) begin
                 residue <= instr_read_value_in[31:16];
                 residue_valid <= 1'b1;
+`endif
             end else begin
                 overwrite_pc <= 0;
                 trap <= 0;
                 if (arm_xfer_hold) begin
                     xfer_hold <= 1;
+`ifndef NO_RVC
                     residue_valid <= 1'b0;
+`endif
                 end else begin
                     pc <= next_pc;
+`ifndef NO_RVC
                     /* A taken prediction or a fence leaves the other halfword on the
                      * wrong path, or requires the next fetch to observe stores. */
                     if (branch_predicted_taken || issued_instr[6:0] == 7'b0001111) begin
@@ -298,6 +327,7 @@ module rv32_fetch #(
                     end else begin
                         residue_valid <= 1'b0;
                     end
+`endif
                 end
             end
 
@@ -333,6 +363,18 @@ module rv32_fetch #(
     `endif
                     end
 
+`ifdef NO_RVC
+                    /* IALIGN=32. A halfword PC is an instruction-address exception.
+                     * A 16-bit encoding is left intact and the decoder rejects it. */
+                    if (pc[1:0] != 2'b00) begin
+                        valid_out <= 0;
+                        exception_out <= 1;
+                        exception_cause_out <= `RV32_MCAUSE_INSTR_MISALIGNED_EXCEPTION;
+                        branch_predicted_taken_out <= 0;
+                        instr_out <= `RV32_INSTR_NOP;
+                    end
+`endif
+
                     if (flush_in || absorb || !fetch_warm) begin
                         valid_out <= 0;
                         exception_out <= 0;
@@ -356,8 +398,10 @@ module rv32_fetch #(
             pc <= RESET_VECTOR;
             pc_out <= 0;
             pc_incr_out <= 32'd4;
+`ifndef NO_RVC
             residue_valid <= 1'b0;
             residue <= 16'b0;
+`endif
         end
     end
 endmodule
