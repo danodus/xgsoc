@@ -6,13 +6,17 @@ module pll_main
 (
     input clkin, // 25 MHz, 0 deg
     output clkout0, // 100 MHz, 0 deg
-    output clkout1, // 25 MHz, 0 deg
+    output clkout1, // 25 MHz (SPEED=NORMAL) or 50 MHz (SPEED=FAST), 0 deg
     output clkout2, // 60 MHz, 0 deg (600 MHz VCO / 10)
     output locked
 );
 (* FREQUENCY_PIN_CLKI="25" *)
 (* FREQUENCY_PIN_CLKOP="100" *)
+`ifdef FAST
+(* FREQUENCY_PIN_CLKOS="50" *)
+`else
 (* FREQUENCY_PIN_CLKOS="25" *)
+`endif
 (* FREQUENCY_PIN_CLKOS2="60" *)
 (* ICP_CURRENT="12" *) (* LPF_RESISTOR="8" *) (* MFG_ENABLE_FILTEROPAMP="1" *) (* MFG_GMCREF_SEL="2" *)
 EHXPLLL #(
@@ -30,8 +34,15 @@ EHXPLLL #(
         .CLKOP_CPHASE(2),
         .CLKOP_FPHASE(0),
         .CLKOS_ENABLE("ENABLED"),
+        // VCO is 600 MHz. NORMAL keeps /24 = 25 MHz.
+        // FAST is /12 = 50 MHz, CPHASE = DIV-1 (0 deg, same as CLKOS2).
+`ifdef FAST
+        .CLKOS_DIV(12),
+        .CLKOS_CPHASE(11),
+`else
         .CLKOS_DIV(24),
         .CLKOS_CPHASE(2),
+`endif
         .CLKOS_FPHASE(0),
         .CLKOS2_ENABLE("ENABLED"),
         .CLKOS2_DIV(10),

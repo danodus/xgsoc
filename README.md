@@ -94,6 +94,8 @@ By default, the configuration is `bvgkma`.
 
 The C extension is enabled by default (`RVC=1`, RV32IMFC). `RVC=0` builds an RV32IMF core: compressed encodings are illegal, and instruction addresses are word-aligned. The XGStation root Makefile passes `RVC=0`.
 
+The CPU clock is 25 MHz by default (`SPEED=NORMAL`). `SPEED=FAST` runs it at 50 MHz. SDRAM stays at 100 MHz and the USB clock stays at 60 MHz.
+
 The following video modes are available:
 | Video Mode     | Description        |
 | -------------- | ------------------ |

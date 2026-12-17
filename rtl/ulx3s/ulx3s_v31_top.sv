@@ -94,6 +94,11 @@ module ulx3s_v31_top(
 
     logic clk_cpu, clk_sdram, clk_usb;
     logic pll_main_locked;
+`ifdef FAST
+    localparam cpu_hz = 50_000_000;
+`else
+    localparam cpu_hz = 25_000_000;
+`endif
 
     pll_main pll_main(
         .clkin(clk_25mhz),
@@ -123,7 +128,7 @@ module ulx3s_v31_top(
 `endif // VIDEO
 
     soc_top #(
-        .FREQ_HZ(25_000_000),
+        .FREQ_HZ(cpu_hz),
         .BAUD_RATE(1_000_000)
     ) soc_top(
         .clk_cpu(clk_cpu),

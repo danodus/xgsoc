@@ -49,6 +49,15 @@ SRC = \
   
 DEFINES =
 
+# CPU clock. NORMAL is 25 MHz. FAST is 50 MHz.
+# SDRAM stays at 100 MHz and the USB clock stays at 60 MHz.
+SPEED ?= NORMAL
+ifeq ($(SPEED),FAST)
+  DEFINES += -DFAST
+else ifneq ($(SPEED),NORMAL)
+  $(error SPEED must be NORMAL or FAST)
+endif
+
 ifneq (,$(findstring v,$(CONF)))
   DEFINES += -DVIDEO -DHDMI
 
@@ -133,7 +142,7 @@ top.json: $(SRC)
 top.json: $(SRC) $(wildcard ../riscv/*.sv)
 	$(YOSYS) -ql top.log -p 'verilog_defines $(DEFINES) ; read_verilog -sv $(SRC); synth_ecp5 -top $(TOP_MODULE) -json top.json -abc9'
 
-# Placement is seed dependent and the margin is thin (CPU 25 MHz, SDRAM 100 MHz).
+# Placement is seed dependent and the margin is thin (CPU 25 or 50 MHz, SDRAM 100 MHz).
 # A fixed seed makes the build reproducible. After any RTL change the seed may
 # need to be swept again: make SEED=<n>, or SEED=random for a random seed.
 SEED ?= random
