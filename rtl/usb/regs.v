@@ -114,11 +114,16 @@ module REGS (
   wire cmd_push = reg_wr && (m_addr==4'd0 || m_addr==4'd2 || m_addr==4'd5 || m_addr==4'd6);
   wire [35:0] cmd_push_data = {m_addr, m_data_i};
 
-  reg [35:0] cmd_q [0:7];
+  // The array stays out of the asynchronous-reset process. A read or write
+  // of it there becomes a flip-flop file (about 330 LUT4s per port). The
+  // read is asynchronous, so the head word is valid in the launch cycle.
+  (* ram_style = "distributed" *) reg [35:0] cmd_q [0:7];
   reg [2:0]  cmd_wptr, cmd_rptr;
   reg [3:0]  cmd_count;
   wire       cmd_empty = (cmd_count == 4'd0);
   wire       cmd_full  = (cmd_count == 4'd8);
+  wire       cmd_write = cmd_push && !cmd_full && !rst_i;
+  wire [35:0] cmd_head = cmd_q[cmd_rptr];
 
   reg        req_toggle;
   reg        req_busy;
@@ -128,6 +133,11 @@ module REGS (
 
   wire ack_edge = ack_sync[2] ^ ack_sync[1];
   wire launch   = !cmd_empty && (!req_busy || ack_edge);
+
+  always @(posedge clk_cpu) begin
+    if (cmd_write)
+      cmd_q[cmd_wptr] <= cmd_push_data;
+  end
 
   always @(posedge clk_cpu or posedge rst_i) begin
     if (rst_i) begin
@@ -142,18 +152,16 @@ module REGS (
       ack_sync <= {ack_sync[1:0], ack_toggle};
 
       if (launch) begin
-        req_data   <= cmd_q[cmd_rptr];
+        req_data   <= cmd_head;
         req_toggle <= ~req_toggle;
         req_busy   <= 1'b1;
       end else if (req_busy && ack_edge)
         req_busy <= 1'b0;
 
       if (cmd_push && !cmd_full && launch) begin
-        cmd_q[cmd_wptr] <= cmd_push_data;
         cmd_wptr <= cmd_wptr + 3'd1;
         cmd_rptr <= cmd_rptr + 3'd1;
       end else if (cmd_push && !cmd_full) begin
-        cmd_q[cmd_wptr] <= cmd_push_data;
         cmd_wptr  <= cmd_wptr + 3'd1;
         cmd_count <= cmd_count + 4'd1;
       end else if (launch) begin
@@ -700,23 +708,23 @@ module AFIFO #(
   wire [AW-1:0] rd_addr = FWFT ? rbin_nxt[AW-1:0] : rbin[AW-1:0];
   wire          rd_en   = FWFT ? 1'b1 : rd_do;
 
-  bram_true2p_2clk #(
-    .data_width(DW),
-    .addr_width(AW)
-  ) ram (
-    .data_in_a (wr_data),
-    .data_in_b ({DW{1'b0}}),
-    .addr_a    (wbin[AW-1:0]),
-    .addr_b    (rd_addr),
-    .we_a      (wr_do),
-    .we_b      (1'b0),
-    .clk_a     (wr_clk),
-    .clk_b     (rd_clk),
-    .clken_a   (1'b1),
-    .clken_b   (rd_en),
-    .data_out_a(),
-    .data_out_b(rd_data)
-  );
+  // 64x8 is smaller than Yosys's block-RAM cost, so without the attribute
+  // it becomes LUT RAM. One 18 Kbit block per FIFO is the cheaper fit on
+  // the 25k. The read stays registered, one clock after rd_en.
+  (* ram_style = "block" *) reg [DW-1:0] mem [0:2**AW-1];
+  reg [DW-1:0] rd_data_r;
+
+  always @(posedge wr_clk) begin
+    if (wr_do)
+      mem[wbin[AW-1:0]] <= wr_data;
+  end
+
+  always @(posedge rd_clk) begin
+    if (rd_en)
+      rd_data_r <= mem[rd_addr];
+  end
+
+  assign rd_data = rd_data_r;
 
 endmodule
 

@@ -21,9 +21,9 @@ $(BUILD)/phy_flat.v: ../phy.v
 	$(YOSYS) -q -p "read_verilog -sv ../phy.v; chparam -set DIFF_RX $(DIFF_RX) PHY; \
 	  hierarchy -top PHY; proc; opt_clean; rename -top PHY; write_verilog -noattr $@"
 
-$(BUILD)/regs_flat.v: ../regs.v ../sie.v ../../bram_true2p_2clk.v
+$(BUILD)/regs_flat.v: ../regs.v ../sie.v
 	@mkdir -p $(BUILD)
-	$(YOSYS) -q -p "read_verilog -sv ../regs.v ../sie.v ../../bram_true2p_2clk.v; \
+	$(YOSYS) -q -p "read_verilog -sv ../regs.v ../sie.v; \
 	  hierarchy -top REGS; proc; opt_clean; write_verilog -noattr $@"
 
 # One run: make run LSV=1 SKEWV=30 NOISEV=0 FGAP=16 STRB=1
