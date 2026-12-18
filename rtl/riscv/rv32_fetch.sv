@@ -46,6 +46,9 @@ module rv32_fetch #(
     /* control out (to hazard) */
     output logic overwrite_pc_out,
 
+    /* fetch is waiting for the instruction bus (no captured word to use) */
+    output logic instr_wait_out,
+
     /* control out (to memory bus) */
     output logic instr_read_out,
 
@@ -105,7 +108,18 @@ module rv32_fetch #(
      * has come back, or the previous master's data is executed. */
     logic fetch_warm;
 
+    /* One-word skid buffer. A load/store wait stalls decode for a cycle while
+     * the instruction cache has already returned the next word. Capture that
+     * word instead of dropping it and re-fetching after the stall. */
+    logic        skid_valid;
+    logic [31:0] skid_word;
+    wire  [31:0] fetch_word = skid_valid ? skid_word : instr_read_value_in;
+    wire         word_valid = skid_valid || instr_ready_in;
+    wire         skid_capture = stall_in && !skid_valid && !redirect && !xfer_hold &&
+                                fetch_warm && instr_read_out && instr_ready_in;
+
     assign overwrite_pc_out = overwrite_pc;
+    assign instr_wait_out = instr_read_out && !skid_valid && !instr_ready_in;
     assign redirect = overwrite_pc || trap_in || branch_mispredicted_in;
     assign arm_xfer_hold = !branch_predicted_taken && !(need_fetch && instr_fault_in) &&
                            (opcode == `RV32_OPCODE_JAL || opcode == 7'b1100111);
@@ -116,7 +130,7 @@ module rv32_fetch #(
         need_fetch = 1'b1;
         fetch_addr = {pc[31:2], 2'b00};
         absorb = 1'b0;
-        issued_instr = instr_read_value_in;
+        issued_instr = fetch_word;
         issued_len = 32'd4;
     end
 `else
@@ -129,9 +143,9 @@ module rv32_fetch #(
         if (residue_valid && residue[1:0] != 2'b11)
             comp_half = residue;
         else if (!residue_valid && pc[1])
-            comp_half = instr_read_value_in[31:16];
+            comp_half = fetch_word[31:16];
         else
-            comp_half = instr_read_value_in[15:0];
+            comp_half = fetch_word[15:0];
     end
 
     /* Assemble one instruction. Memory is word-addressed, so a PC with bit 1
@@ -151,17 +165,17 @@ module rv32_fetch #(
             issued_len = 32'd2;
         end else if (residue_valid) begin
             fetch_addr = {pc[31:2], 2'b00} + 32'd4;
-            issued_instr = {instr_read_value_in[15:0], residue};
+            issued_instr = {fetch_word[15:0], residue};
             issued_len = 32'd4;
         end else if (!pc[1]) begin
-            if (instr_read_value_in[1:0] != 2'b11) begin
+            if (fetch_word[1:0] != 2'b11) begin
                 issued_instr = comp_instr;
                 issued_len = 32'd2;
             end else begin
-                issued_instr = instr_read_value_in;
+                issued_instr = fetch_word;
                 issued_len = 32'd4;
             end
-        end else if (instr_read_value_in[17:16] != 2'b11) begin
+        end else if (fetch_word[17:16] != 2'b11) begin
             issued_instr = comp_instr;
             issued_len = 32'd2;
         end else begin
@@ -221,9 +235,8 @@ module rv32_fetch #(
      * consumed. ready and dout are registers, so this mux does not loop back
      * into the tag compare. A redirect, a miss, or any other stall keeps the
      * current word's address until the cache is accepting again. */
-    wire bus_wait = instr_read_out && !instr_ready_in;
-    wire held = pcgen_stall_in && !bus_wait;
-    wire accept_word = fetch_warm && instr_ready_in && !redirect && !held && !xfer_hold;
+    wire accept_word = fetch_warm && word_valid && !redirect && !stall_in &&
+                       !pcgen_stall_in && !xfer_hold;
 
     /* The word the updated PC needs. This is on the critical path (returned
      * word -> decode -> address -> tag compare), so it avoids chaining two
@@ -243,15 +256,15 @@ module rv32_fetch #(
     // The instruction after this one starts at the high halfword; if that
     // is a 32-bit instruction its second half is in the following word.
     wire seq_res_valid = (residue_valid && residue[1:0] == 2'b11) ||
-                         (!residue_valid && !pc[1] && instr_read_value_in[1:0] != 2'b11);
-    wire seq_res_32 = seq_res_valid && (instr_read_value_in[17:16] == 2'b11) &&
+                         (!residue_valid && !pc[1] && fetch_word[1:0] != 2'b11);
+    wire seq_res_32 = seq_res_valid && (fetch_word[17:16] == 2'b11) &&
                       opcode != 7'b0001111;
 `endif
 
     logic [29:0] adv_w;
     always_comb begin
         if (absorb)
-            adv_w = (instr_read_value_in[17:16] == 2'b11) ? seq_w1 : seq_w0;
+            adv_w = (fetch_word[17:16] == 2'b11) ? seq_w1 : seq_w0;
         else if (arm_xfer_hold)
             adv_w = seq_w0;
         else if (branch_predicted_taken)
@@ -274,10 +287,19 @@ module rv32_fetch #(
 `endif
         xfer_hold = 1'b0;
         fetch_warm = 1'b0;
+        skid_valid = 1'b0;
+        skid_word = 32'b0;
     end
 
     always_ff @(posedge clk) begin
         if (ce_i) begin
+            if (skid_capture) begin
+                skid_word <= instr_read_value_in;
+                skid_valid <= 1'b1;
+            end else if (redirect || xfer_hold || (!stall_in && !pcgen_stall_in)) begin
+                skid_valid <= 1'b0;
+            end
+
             if (pcgen_stall_in) begin
                 if (!overwrite_pc && (trap_in || branch_mispredicted_in)) begin
                     overwrite_pc <= 1;
@@ -300,7 +322,7 @@ module rv32_fetch #(
                 fetch_warm <= instr_read_out;
 `ifndef NO_RVC
             end else if (absorb) begin
-                residue <= instr_read_value_in[31:16];
+                residue <= fetch_word[31:16];
                 residue_valid <= 1'b1;
 `endif
             end else begin
@@ -319,10 +341,10 @@ module rv32_fetch #(
                     if (branch_predicted_taken || issued_instr[6:0] == 7'b0001111) begin
                         residue_valid <= 1'b0;
                     end else if (residue_valid && residue[1:0] == 2'b11) begin
-                        residue <= instr_read_value_in[31:16];
+                        residue <= fetch_word[31:16];
                         residue_valid <= 1'b1;
-                    end else if (!residue_valid && !pc[1] && instr_read_value_in[1:0] != 2'b11) begin
-                        residue <= instr_read_value_in[31:16];
+                    end else if (!residue_valid && !pc[1] && fetch_word[1:0] != 2'b11) begin
+                        residue <= fetch_word[31:16];
                         residue_valid <= 1'b1;
                     end else begin
                         residue_valid <= 1'b0;
@@ -391,6 +413,8 @@ module rv32_fetch #(
             overwrite_pc <= 0;
             xfer_hold <= 0;
             fetch_warm <= 1'b0;
+            skid_valid <= 1'b0;
+            skid_word <= 32'b0;
             valid_out <= 0;
             exception_out <= 0;
             branch_predicted_taken_out <= 0;

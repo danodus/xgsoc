@@ -22,7 +22,13 @@ module rv32 #(
     output     logic  [1:0]  eoi_o,
     output     logic [63:0]  cycle_o,
 
-    // memory
+    // instruction memory bus
+    output      logic        instr_read_o,
+    output      logic [31:0] instr_addr_o,
+    input  wire logic [31:0] instr_data_i,
+    input  wire logic        instr_ack_i,
+
+    // data memory bus
     output      logic        sel_o,
     output      logic [31:0] addr_o,
     output      logic        we_o,
@@ -32,12 +38,9 @@ module rv32 #(
     input  wire logic        ack_i
     );
 
-    // instruction memory bus
+    // instruction memory bus (from core)
     logic [31:0] instr_address;
     logic instr_read;
-    logic [31:0] instr_read_value;
-    logic instr_ready;
-    logic instr_fault;
 
     // data memory bus
     logic [31:0] data_address;
@@ -62,16 +65,18 @@ module rv32 #(
     assign mem_read_value = data_in_i;
     assign eoi_o = 2'b00;
 
+    assign instr_read_o = instr_read;
+    assign instr_addr_o = instr_address;
+
     assign addr_o = mem_address;
     assign we_o = mem_write;
     assign wr_mask_o = mem_write_mask;
     assign data_out_o = mem_write_value;
 
-    /* A cache hit returns registered ready and data one cycle after the
-     * address is accepted. The arbiter presents the next request on that
-     * ready cycle, so hits sustain one word per cycle. ce_i stays high
-     * through a miss; ack_i low holds the pipeline on the outstanding
-     * address until ready. Registered slaves (ROM, palette) use the same ack. */
+    /* The instruction and data buses are separate here. The SoC gives each
+     * one its own cache, so load/store lookups no longer steal instruction
+     * fetch slots. The arbiter below only merges the data bus with the SoC's
+     * I/O/PROM path. */
     assign sel_o = mem_read | mem_write;
     assign mem_ready = ce_i & ack_i;
     assign mem_fault = 1'b0;
@@ -83,12 +88,13 @@ module rv32 #(
         .ce_i(ce_i),
         .reset(reset_i),
 
-        // instruction memory bus
-        .instr_address_in(instr_address),
-        .instr_read_in(instr_read),
-        .instr_read_value_out(instr_read_value),
-        .instr_ready_out(instr_ready),
-        .instr_fault_out(instr_fault),
+        // instruction memory bus (unused: instruction fetches take the
+        // separate port above)
+        .instr_address_in(32'b0),
+        .instr_read_in(1'b0),
+        .instr_read_value_out(),
+        .instr_ready_out(),
+        .instr_fault_out(),
 
         // data memory bus
         .data_address_in(data_address),
@@ -123,9 +129,9 @@ module rv32 #(
         // instruction memory bus
         .instr_address_out(instr_address),
         .instr_read_out(instr_read),
-        .instr_read_value_in(instr_read_value),
-        .instr_ready_in(instr_ready),
-        .instr_fault_in(instr_fault),
+        .instr_read_value_in(instr_data_i),
+        .instr_ready_in(instr_ack_i),
+        .instr_fault_in(1'b0),
 
         // data memory bus
         .data_address_out(data_address),

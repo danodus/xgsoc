@@ -67,6 +67,9 @@ module rv32_core #(
     /* hazard -> writeback control */
     logic writeback_flush;
 
+    /* fetch -> hazard: waiting for the instruction bus */
+    wire fetch_instr_wait;
+
 `ifdef RISCV_FORMAL
     /* fetch -> decode debug control */
     logic fetch_intr;
@@ -281,8 +284,7 @@ module rv32_core #(
         .mem_trap_in(mem_trap_unreg),
         .mem_branch_mispredicted_in(mem_branch_mispredicted),
 
-        .instr_read_in(instr_read_out),
-        .instr_ready_in(instr_ready_in),
+        .instr_wait_in(fetch_instr_wait),
 
         .data_read_in(data_read_out),
         .data_write_in(data_write_out),
@@ -338,6 +340,9 @@ module rv32_core #(
 
         /* control out (to hazard) */
         .overwrite_pc_out(fetch_overwrite_pc),
+
+        /* control out (to hazard) */
+        .instr_wait_out(fetch_instr_wait),
 
         /* control out (to memory bus) */
         .instr_read_out(instr_read_out),

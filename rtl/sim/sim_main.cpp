@@ -10,6 +10,7 @@
 #include <deque>
 #include <fstream>
 #include <sstream>
+#include <cstdlib>
 
 #include <verilated.h>
 #include <iostream>
@@ -87,9 +88,20 @@ static bool headless_requested(int argc, char **argv)
     return false;
 }
 
+static uint64_t max_cycles_requested(int argc, char **argv)
+{
+    for (int i = 1; i + 1 < argc; ++i)
+    {
+        if (std::strcmp(argv[i], "--max-cycles") == 0)
+            return std::strtoull(argv[i + 1], nullptr, 0);
+    }
+    return 0;
+}
+
 int main(int argc, char **argv, char **env)
 {
     const bool headless = headless_requested(argc, argv);
+    const uint64_t max_cycles = max_cycles_requested(argc, argv);
     uint8_t bg_r, bg_g, bg_b;
     rgb565_to_888(0x31A6, bg_r, bg_g, bg_b);
 
@@ -196,6 +208,7 @@ int main(int argc, char **argv, char **env)
         top->clk_sdram = 0;
 
         int clk_counter = 0;
+        uint64_t cpu_cycles = 0;
 
         bool manual_reset = false;
 
@@ -234,6 +247,10 @@ int main(int argc, char **argv, char **env)
 
             // if posedge clk
             if (toggle_clk && top->clk) {
+                if (max_cycles && ++cpu_cycles >= max_cycles) {
+                    std::cerr << "Reached max cycles " << max_cycles << "\n";
+                    quit = true;
+                }
                 if (top->uart_write_o) {
                     putchar(top->uart_data_o);
                     fflush(stdout);

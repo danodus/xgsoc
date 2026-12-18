@@ -2,8 +2,9 @@
 // Copyright (c) 2026 Daniel Cliche
 // SPDX-License-Identifier: MIT
 
-// 16 KB write-back cache: 4 ways, 16 sets, 256-byte lines, true LRU.
+// Write-back cache: 4 ways, 2^SET_BITS sets, 256-byte lines, true LRU.
 // A line is 64 words, which is 128 halfword beats on the 16-bit SDRAM.
+// SET_BITS=4 is 16 KB, SET_BITS=5 is 32 KB, SET_BITS=6 is 64 KB.
 //
 // One-cycle rule. The address taken on a clock edge produces ready and dout
 // on the next edge. A hit can be accepted every cycle, so a stream of hits
@@ -19,7 +20,9 @@
 // are in the array (see the refill state). A full-line store is the one
 // exception: line_wr skips the refill and installs the tag from the miss.
 
-module cache_controller (
+module cache_controller #(
+    parameter SET_BITS = 4
+) (
     input  logic [25:0] addr,
     output logic [31:0] dout,
     input  logic [31:0] din,
@@ -34,6 +37,11 @@ module cache_controller (
     // Registered. High for one cycle with dout for the address accepted
     // on the previous edge. Low for the whole miss.
     output logic        ready,
+    // High while this controller owns a line transfer (or is about to start
+    // one) with the shared SDRAM port, from ARM through REPLAY.
+    output logic        mem_busy_out,
+    // High from the flush request until the whole tag walk completes.
+    output logic        flush_busy_out,
     // High when the bus request is the one being looked up this cycle.
     // The SoC uses it to keep the winning master until that lookup answers.
     output logic        accept,
@@ -52,6 +60,9 @@ module cache_controller (
     input  logic        flush
 );
 
+    localparam SETS = 1 << SET_BITS;
+    localparam TAG_BITS = 18 - SET_BITS;
+
     localparam logic [2:0] ST_LOOKUP = 3'd0;
     localparam logic [2:0] ST_ARM    = 3'd1; // settle the beat counter, then start a burst
     localparam logic [2:0] ST_WB     = 3'd2; // dirty victim out to SDRAM
@@ -64,24 +75,24 @@ module cache_controller (
 
     // Tags are flops with an asynchronous read. The compare is a plain
     // equality and it ends at the ready register, not at a CPU clock enable.
-    // tag[14] is valid, tag[13:0] is addr[25:12].
-    logic [14:0] tag0 [0:15];
-    logic [14:0] tag1 [0:15];
-    logic [14:0] tag2 [0:15];
-    logic [14:0] tag3 [0:15];
-    logic [1:0]  lru0 [0:15];
-    logic [1:0]  lru1 [0:15];
-    logic [1:0]  lru2 [0:15];
-    logic [1:0]  lru3 [0:15];
-    logic [3:0]  dirty [0:15];
+    // tag[TAG_BITS] is valid, tag[TAG_BITS-1:0] is addr[25:8+SET_BITS].
+    logic [TAG_BITS:0] tag0 [0:SETS-1];
+    logic [TAG_BITS:0] tag1 [0:SETS-1];
+    logic [TAG_BITS:0] tag2 [0:SETS-1];
+    logic [TAG_BITS:0] tag3 [0:SETS-1];
+    logic [1:0]  lru0 [0:SETS-1];
+    logic [1:0]  lru1 [0:SETS-1];
+    logic [1:0]  lru2 [0:SETS-1];
+    logic [1:0]  lru3 [0:SETS-1];
+    logic [3:0]  dirty [0:SETS-1];
 
     integer tag_i;
     initial begin
-        for (tag_i = 0; tag_i < 16; tag_i = tag_i + 1) begin
-            tag0[tag_i] = 15'd0;
-            tag1[tag_i] = 15'd1;
-            tag2[tag_i] = 15'd2;
-            tag3[tag_i] = 15'd3;
+        for (tag_i = 0; tag_i < SETS; tag_i = tag_i + 1) begin
+            tag0[tag_i] = 0;
+            tag1[tag_i] = 1;
+            tag2[tag_i] = 2;
+            tag3[tag_i] = 3;
             lru0[tag_i] = 2'd0;
             lru1[tag_i] = 2'd1;
             lru2[tag_i] = 2'd2;
@@ -93,7 +104,7 @@ module cache_controller (
     logic        flush_req = 1'b0;
     logic        flushing = 1'b0;
     logic        flush_skip = 1'b0;
-    logic [3:0]  flush_set = 4'd0;
+    logic [SET_BITS-1:0] flush_set = 0;
     logic [1:0]  flush_way = 2'd0;
 
     logic        clear_beats = 1'b0;
@@ -106,14 +117,15 @@ module cache_controller (
     logic [31:0] miss_din = 32'd0;
     logic [3:0]  miss_wmask = 4'd0;
     logic [1:0]  fill_way = 2'd0;
-    logic [3:0]  burst_set = 4'd0;
+    logic [SET_BITS-1:0] burst_set = 0;
     logic [25:0] rsp_addr = 26'd0;
 
     logic [25:0] look_addr;
     assign look_addr = (state == ST_REPLAY) ? miss_addr : addr;
 
-    wire [3:0] set_idx = look_addr[11:8];
-    wire [14:0] want = {1'b1, look_addr[25:12]};
+    wire [SET_BITS-1:0] set_idx = look_addr[8 +: SET_BITS];
+    wire [SET_BITS-1:0] miss_set = miss_addr[8 +: SET_BITS];
+    wire [TAG_BITS:0] want = {1'b1, look_addr[25 -: TAG_BITS]};
     wire [3:0] fit;
     assign fit[0] = tag0[set_idx] == want;
     assign fit[1] = tag1[set_idx] == want;
@@ -140,9 +152,11 @@ module cache_controller (
     // lookup. The same address on a ready cycle is the master that has not
     // moved yet (the GPU); it is not a new request. A flush waits until the
     // response already in flight has been delivered.
-    wire req_take = (state == ST_LOOKUP) && mreq && !flush_req &&
+    wire req_take = (state == ST_LOOKUP) && mreq && !flush_req && !flush &&
                     (!ready || (addr != rsp_addr));
     assign accept = req_take;
+    assign mem_busy_out = (state != ST_LOOKUP) && (state != ST_FLUSH);
+    assign flush_busy_out = flushing || flush_req;
     // {addr[25:8]} of the miss, so the SDRAM read stays on that line.
     assign raddr = miss_addr[25:8];
 
@@ -170,7 +184,7 @@ module cache_controller (
     wire line_store = line_wr && wmask == 4'hF && addr[7:0] == 8'h0;
     wire fill_tag_install = (state == ST_FILL) && (skip_fill || (!ddr_rd && done_c));
 
-    logic [14:0] victim_tag;
+    logic [TAG_BITS:0] victim_tag;
     always_comb begin
         case (victim)
             2'd0: victim_tag = tag0[set_idx];
@@ -180,7 +194,7 @@ module cache_controller (
         endcase
     end
 
-    logic [14:0] flush_tag;
+    logic [TAG_BITS:0] flush_tag;
     always_comb begin
         case (flush_way)
             2'd0: flush_tag = tag0[flush_set];
@@ -207,12 +221,12 @@ module cache_controller (
 
         if (fill_tag_install) begin
             case (fill_way)
-                2'd0: tag0[miss_addr[11:8]] <= {1'b1, miss_addr[25:12]};
-                2'd1: tag1[miss_addr[11:8]] <= {1'b1, miss_addr[25:12]};
-                2'd2: tag2[miss_addr[11:8]] <= {1'b1, miss_addr[25:12]};
-                default: tag3[miss_addr[11:8]] <= {1'b1, miss_addr[25:12]};
+                2'd0: tag0[miss_set] <= {1'b1, miss_addr[25 -: TAG_BITS]};
+                2'd1: tag1[miss_set] <= {1'b1, miss_addr[25 -: TAG_BITS]};
+                2'd2: tag2[miss_set] <= {1'b1, miss_addr[25 -: TAG_BITS]};
+                default: tag3[miss_set] <= {1'b1, miss_addr[25 -: TAG_BITS]};
             endcase
-            dirty[miss_addr[11:8]][fill_way] <= 1'b0;
+            dirty[miss_set][fill_way] <= 1'b0;
         end
 
         case (state)
@@ -220,7 +234,7 @@ module cache_controller (
                 if (flush_req && !ready) begin
                     flushing <= 1'b1;
                     flush_skip <= 1'b0;
-                    flush_set <= 4'd0;
+                    flush_set <= 0;
                     flush_way <= 2'd0;
                     ready <= 1'b0;
                     state <= ST_FLUSH;
@@ -248,7 +262,7 @@ module cache_controller (
                     miss_wmask <= wmask;
                     fill_way <= victim;
                     burst_set <= set_idx;
-                    waddr <= {victim_tag[13:0], set_idx};
+                    waddr <= {victim_tag[TAG_BITS-1:0], set_idx};
                     do_write <= victim_dirty;
                     ddr_rd <= 1'b0;
                     ddr_wr <= 1'b0;
@@ -372,7 +386,7 @@ module cache_controller (
                     flush_skip <= 1'b0;
                     if (flush_way == 2'd3) begin
                         flush_way <= 2'd0;
-                        if (flush_set == 4'd15) begin
+                        if (flush_set == {SET_BITS{1'b1}}) begin
                             if (!flush_req) begin
                                 flushing <= 1'b0;
                                 state <= ST_LOOKUP;
@@ -380,16 +394,16 @@ module cache_controller (
                                 // The request is still high (a swap holds it
                                 // through vertical blank). Walk the lines again.
                                 flush_req <= 1'b0;
-                                flush_set <= 4'd0;
+                                flush_set <= 0;
                             end
                         end else begin
-                            flush_set <= flush_set + 4'd1;
+                            flush_set <= flush_set + 1'b1;
                         end
                     end else begin
                         flush_way <= flush_way + 2'd1;
                     end
                 end else if (dirty[flush_set][flush_way]) begin
-                    waddr <= {flush_tag[13:0], flush_set};
+                    waddr <= {flush_tag[TAG_BITS-1:0], flush_set};
                     fill_way <= flush_way;
                     burst_set <= flush_set;
                     do_write <= 1'b1;
@@ -438,11 +452,11 @@ module cache_controller (
         end
     end
 
-    wire [11:0] cpu_ram_addr = {ram_way, set_idx, look_addr[7:2]};
-    wire [11:0] ddr_ram_addr = {fill_way, burst_set, phase[6:1]};
+    wire [SET_BITS+7:0] cpu_ram_addr = {ram_way, set_idx, look_addr[7:2]};
+    wire [SET_BITS+7:0] ddr_ram_addr = {fill_way, burst_set, phase[6:1]};
 
     bram32bit #(
-        .addr_width(12)
+        .addr_width(SET_BITS + 8)
     ) data_ram (
         .clk_a(ddr_clk),
         .clken_a(cache_write_data | cache_read_data),

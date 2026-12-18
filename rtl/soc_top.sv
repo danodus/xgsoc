@@ -33,7 +33,9 @@ module soc_top #(
     parameter BAUD_RATE = 115_200,
     parameter DEFAULT_FB_ADDRESS = 32'h1000000,
     parameter USB_PORTS = 1,
-    parameter USB_DIFF_RX = 1
+    parameter USB_DIFF_RX = 1,
+    // Each cache (I and D): 4 = 16 KB, 5 = 32 KB, 6 = 64 KB.
+    parameter CACHE_SET_BITS = 4
 ) (
     input  wire logic        clk_cpu,
     input  wire logic        clk_sdram,
@@ -331,6 +333,45 @@ module soc_top #(
     logic pm_sel;
     assign pm_sel = adr[31:28] == 4'hF;
 
+    /* Instruction fetch has its own bus and cache. Only the boot PROM at
+     * 0xF0000000 bypasses it. PROM output is registered like the cache, so
+     * remember whether the previous request was a PROM read. */
+    logic [31:0] cpu_i_adr;
+    logic        cpu_i_read;
+    logic [31:0] cpu_i_rdata;
+    logic        cpu_i_ack;
+    logic [31:0] pmout_i;
+    logic        i_req_pm_q = 1'b0;
+    wire         i_pm_sel = (cpu_i_adr[31:28] == 4'hF);
+
+    prom prom_instr(.adr(cpu_i_adr[11:2]), .data(pmout_i), .clk(clk_cpu), .ce(cpu_ce));
+
+    logic        icache_ready;
+    logic        icache_accept;
+    logic        icache_mreq;
+    logic [31:0] icache_dout;
+    logic        icache_ddr_rd;
+    logic        icache_ddr_wr;
+    logic [17:0] icache_raddr;
+    logic [17:0] icache_waddr;
+    logic        icache_busy;
+    logic        icache_write_data;
+    logic        dcache_flush_busy;
+
+    /* Hold instruction fetch off the SDRAM while the data cache is flushing
+     * dirty lines, so a refill cannot read a stale copy of freshly written
+     * code. */
+    assign icache_mreq = cpu_i_read && !i_pm_sel && !dcache_flush_busy;
+    assign cpu_i_ack = i_req_pm_q ? 1'b1 : icache_ready;
+    assign cpu_i_rdata = i_req_pm_q ? pmout_i : icache_dout;
+
+    always_ff @(posedge clk_cpu) begin
+        if (!rst_n)
+            i_req_pm_q <= 1'b0;
+        else
+            i_req_pm_q <= cpu_i_read && i_pm_sel;
+    end
+
     /* The PROM and the cache return the word for the address of the previous
      * cycle, so the data mux must use that cycle's select. Using the live
      * address makes a combinational loop: the next fetch address is computed
@@ -412,7 +453,13 @@ module soc_top #(
         .eoi_o(),
         .cycle_o(cpu_cycle),
 
-        // memory
+        // instruction memory bus
+        .instr_read_o(cpu_i_read),
+        .instr_addr_o(cpu_i_adr),
+        .instr_data_i(cpu_i_rdata),
+        .instr_ack_i(cpu_i_ack),
+
+        // data memory bus
         .sel_o(cpu_sel),
         .addr_o(adr),
         .we_o(cpu_we),
@@ -701,7 +748,7 @@ module soc_top #(
 `endif // PS2_KBD
 `ifdef VIDEO_FB
 `ifdef VIDEO_GRAPHITE
-        (iowadr == 8) ? {31'b0, graphite_cmd_axis_tready} :
+        (iowadr == 8) ? {31'b0, graphite_cmd_axis_tready && !graphite_cmd_axis_tvalid} :
 `else
         (iowadr == 8) ? {32'b0} :
 `endif
@@ -872,6 +919,51 @@ module soc_top #(
     logic [17:0] waddr;
     logic [17:0] raddr;
 
+    /* Two cache controllers share the single SDRAM line port. The owner keeps
+     * it from ARM through REPLAY so beats of one refill cannot go to the other
+     * cache, and the other cache waits in ST_FILL until the owner finishes. */
+    logic        dcache_ddr_rd;
+    logic        dcache_ddr_wr;
+    logic [17:0] dcache_raddr;
+    logic [17:0] dcache_waddr;
+    logic        dcache_busy;
+    logic        dcache_write_data;
+    logic        dcache_read_data;
+    logic [1:0]  sdram_owner = 2'd0;
+
+    always_ff @(posedge clk_cpu) begin
+        if (!rst_n)
+            sdram_owner <= 2'd0;
+        else if (sdram_owner == 2'd0) begin
+            if (icache_busy)
+                sdram_owner <= 2'd1;
+            else if (dcache_busy)
+                sdram_owner <= 2'd2;
+        end else if (sdram_owner == 2'd1) begin
+            if (!icache_busy)
+                sdram_owner <= dcache_busy ? 2'd2 : 2'd0;
+        end else if (sdram_owner == 2'd2) begin
+            if (!dcache_busy)
+                sdram_owner <= icache_busy ? 2'd1 : 2'd0;
+        end
+    end
+
+    wire [17:0] cache_waddr = dcache_waddr;
+    wire [17:0] cache_raddr = (sdram_owner == 2'd1) ? icache_raddr : dcache_raddr;
+    logic        ddr_rd;
+    logic        ddr_wr;
+    assign waddr = cache_waddr;
+    assign raddr = cache_raddr;
+    assign ddr_rd = (sdram_owner == 2'd1) ? icache_ddr_rd :
+                    (sdram_owner == 2'd2) ? dcache_ddr_rd : 1'b0;
+    assign ddr_wr = (sdram_owner == 2'd2) ? dcache_ddr_wr : 1'b0;
+
+    wire line_read_data = crw && sys_rd_data_valid;
+    wire line_write_data = crw && sys_wr_data_valid;
+    assign icache_write_data = line_read_data && (sdram_owner == 2'd1);
+    assign dcache_write_data = line_read_data && (sdram_owner == 2'd2);
+    assign dcache_read_data = line_write_data && (sdram_owner == 2'd2);
+
     logic [22:0] sys_addr;
 `ifdef VIDEO_FB
     logic [19:0] front_vidadr;
@@ -916,9 +1008,6 @@ module soc_top #(
         .sdr_dqm(sdram_dqm_o)
     );
     
-    logic ddr_rd;
-    logic ddr_wr;
-
     logic [31:0] cache_ctrl_adr;
     logic [31:0] cache_ctrl_din;
     logic [3:0] cache_ctrl_wmask;
@@ -993,7 +1082,9 @@ module soc_top #(
         end
     end
 
-    cache_controller cache_ctrl 
+    cache_controller #(
+        .SET_BITS(CACHE_SET_BITS)
+    ) cache_ctrl 
     (
          .addr(cache_ctrl_adr[25:0]), 
          .dout(inbus0), 
@@ -1008,20 +1099,49 @@ module soc_top #(
 `endif
          .ready(cache_ready),
          .accept(cache_accept), 
+         .mem_busy_out(dcache_busy),
+         .flush_busy_out(dcache_flush_busy),
          .ddr_din(sys_DOUT), 
          .ddr_dout(cntrl0_user_input_data), 
          .ddr_clk(clk_sdram), 
-         .ddr_rd(ddr_rd), 
-         .ddr_wr(ddr_wr),
-         .raddr(raddr),
-         .waddr(waddr),
-         .cache_write_data(crw && sys_rd_data_valid), // read DDR, write to cache
-         .cache_read_data(crw && sys_wr_data_valid),
+         .ddr_rd(dcache_ddr_rd), 
+         .ddr_wr(dcache_ddr_wr),
+         .raddr(dcache_raddr),
+         .waddr(dcache_waddr),
+         .cache_write_data(dcache_write_data), // read DDR, write to cache
+         .cache_read_data(dcache_read_data),
 `ifdef VIDEO_GRAPHITE
          .flush(graphite_swap | req_flush_cache)
 `else
          .flush(req_flush_cache)
 `endif
+    );
+
+    cache_controller #(
+        .SET_BITS(CACHE_SET_BITS)
+    ) icache_ctrl
+    (
+         .addr(cpu_i_adr[25:0]),
+         .dout(icache_dout),
+         .din(32'b0),
+         .clk(clk_cpu),
+         .mreq(icache_mreq),
+         .wmask(4'b0),
+         .line_wr(1'b0),
+         .ready(icache_ready),
+         .accept(icache_accept),
+         .mem_busy_out(icache_busy),
+         .flush_busy_out(),
+         .ddr_din(sys_DOUT),
+         .ddr_dout(),
+         .ddr_clk(clk_sdram),
+         .ddr_rd(icache_ddr_rd),
+         .ddr_wr(icache_ddr_wr),
+         .raddr(icache_raddr),
+         .waddr(icache_waddr),
+         .cache_write_data(icache_write_data),
+         .cache_read_data(1'b0),
+         .flush(req_flush_cache)
     );
 
 `ifdef VIDEO_FB

@@ -91,6 +91,7 @@ void main(void)
 
     // If running under the simulator, the program has already been loaded
     if (hw_conf & 0x80000000) {
+        flush_cache();
         void (*program)(void) = (void (*)(void))RAM_START;
         program();
         for(;;);
@@ -174,6 +175,7 @@ void main(void)
         }
 
         // start program
+        flush_cache();
         void (*program)(void) = (void (*)(void))RAM_START;
         program();
     }

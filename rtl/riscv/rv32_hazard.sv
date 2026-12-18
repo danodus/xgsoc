@@ -45,8 +45,7 @@ module rv32_hazard_unit #(
     input mem_trap_in,
     input mem_branch_mispredicted_in,
 
-    input instr_read_in,
-    input instr_ready_in,
+    input instr_wait_in,
 
     input data_read_in,
     input data_write_in,
@@ -177,7 +176,7 @@ module rv32_hazard_unit #(
         end
     endgenerate
 
-    assign pcgen_wait_for_bus = instr_read_in && !instr_ready_in;
+    assign pcgen_wait_for_bus = instr_wait_in;
     assign fetch_wait_for_mem_fence = decode_mem_fence_unreg_in || decode_mem_fence_in || execute_mem_fence_in;
     assign execute_wait_for_bus = (data_read_in || data_write_in) && !data_ready_in;
 
