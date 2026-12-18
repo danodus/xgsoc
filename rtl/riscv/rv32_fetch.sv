@@ -58,6 +58,9 @@ module rv32_fetch #(
     /* fetch is waiting for the instruction bus (no captured word to use) */
     output logic instr_wait_out,
 
+    /* performance counter: fetch is parked on an indirect jump */
+    output logic xfer_hold_out,
+
     /* control out (to memory bus) */
     output logic instr_read_out,
 
@@ -129,6 +132,7 @@ module rv32_fetch #(
 
     assign overwrite_pc_out = overwrite_pc;
     assign instr_wait_out = instr_read_out && !skid_valid && !instr_ready_in;
+    assign xfer_hold_out = xfer_hold;
     assign redirect = overwrite_pc || trap_in || branch_mispredicted_in || fence_redirect_in;
     assign arm_xfer_hold = !branch_predicted_taken && !(need_fetch && instr_fault_in) &&
                            (opcode == `RV32_OPCODE_JAL || opcode == 7'b1100111);

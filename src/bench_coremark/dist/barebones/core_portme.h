@@ -21,6 +21,9 @@ Original Author: Shay Gal-on
 */
 #ifndef CORE_PORTME_H
 #define CORE_PORTME_H
+
+/* Print the hardware cycle/stall counter deltas captured by stop_time(). */
+void report_perf(void);
 /************************/
 /* Data types and settings */
 /************************/

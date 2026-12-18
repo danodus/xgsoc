@@ -438,5 +438,7 @@ for (i = 0; i < MULTITHREAD; i++)
     /* And last call any target specific code for finalizing */
     portable_fini(&(results[0].port));
 
+    report_perf();
+
     return MAIN_RETURN_VAL;
 }

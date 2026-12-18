@@ -192,6 +192,15 @@ module rv32_csrs (
     /* control in (from writeback) */
     input instr_retired_in,
 
+    /* performance counter events */
+    input perf_load_use_in,
+    input perf_data_wait_in,
+    input perf_instr_wait_in,
+    input perf_branch_mispredict_in,
+    input perf_alu_busy_in,
+    input perf_jalr_hold_in,
+    input perf_decode_hazard_in,
+
     /* accrued FP flags for the instruction retiring in this stage */
     input fflags_acc_in,
     input [4:0] fflags_in,
@@ -235,6 +244,16 @@ module rv32_csrs (
     logic [63:0] instret;
     logic [4:0] fflags;
     logic [2:0] frm;
+
+    /* Performance counters. 32-bit wrapping; enough for one measured run.
+     * mhpmcounter3..9 are read-only in this implementation. */
+    logic [31:0] hpm_load_use;
+    logic [31:0] hpm_data_wait;
+    logic [31:0] hpm_instr_wait;
+    logic [31:0] hpm_branch_mispredict;
+    logic [31:0] hpm_alu_busy;
+    logic [31:0] hpm_jalr_hold;
+    logic [31:0] hpm_decode_hazard;
 
     assign write_value = src_in ? rs1_value_in : imm_value_in;
     assign cycle_out = cycle;
@@ -313,13 +332,13 @@ module rv32_csrs (
             `RV32_CSR_PMPADDR15:      read_value_out = 32'b0;
             `RV32_CSR_MCYCLE:         read_value_out = cycle[31:0];
             `RV32_CSR_MINSTRET:       read_value_out = instret[31:0];
-            `RV32_CSR_MHPMCOUNTER3:   read_value_out = 32'b0;
-            `RV32_CSR_MHPMCOUNTER4:   read_value_out = 32'b0;
-            `RV32_CSR_MHPMCOUNTER5:   read_value_out = 32'b0;
-            `RV32_CSR_MHPMCOUNTER6:   read_value_out = 32'b0;
-            `RV32_CSR_MHPMCOUNTER7:   read_value_out = 32'b0;
-            `RV32_CSR_MHPMCOUNTER8:   read_value_out = 32'b0;
-            `RV32_CSR_MHPMCOUNTER9:   read_value_out = 32'b0;
+            `RV32_CSR_MHPMCOUNTER3:   read_value_out = hpm_load_use;
+            `RV32_CSR_MHPMCOUNTER4:   read_value_out = hpm_data_wait;
+            `RV32_CSR_MHPMCOUNTER5:   read_value_out = hpm_instr_wait;
+            `RV32_CSR_MHPMCOUNTER6:   read_value_out = hpm_branch_mispredict;
+            `RV32_CSR_MHPMCOUNTER7:   read_value_out = hpm_alu_busy;
+            `RV32_CSR_MHPMCOUNTER8:   read_value_out = hpm_jalr_hold;
+            `RV32_CSR_MHPMCOUNTER9:   read_value_out = hpm_decode_hazard;
             `RV32_CSR_MHPMCOUNTER10:  read_value_out = 32'b0;
             `RV32_CSR_MHPMCOUNTER11:  read_value_out = 32'b0;
             `RV32_CSR_MHPMCOUNTER12:  read_value_out = 32'b0;
@@ -497,11 +516,25 @@ module rv32_csrs (
 
             cycle <= cycle + 1;
             instret <= instret + (instr_retired_in && !writeback_flush_in);
+            hpm_load_use <= hpm_load_use + perf_load_use_in;
+            hpm_data_wait <= hpm_data_wait + perf_data_wait_in;
+            hpm_instr_wait <= hpm_instr_wait + perf_instr_wait_in;
+            hpm_branch_mispredict <= hpm_branch_mispredict + perf_branch_mispredict_in;
+            hpm_alu_busy <= hpm_alu_busy + perf_alu_busy_in;
+            hpm_jalr_hold <= hpm_jalr_hold + perf_jalr_hold_in;
+            hpm_decode_hazard <= hpm_decode_hazard + perf_decode_hazard_in;
         end
 
         if (reset) begin
             cycle <= 0;
             instret <= 0;
+            hpm_load_use <= 0;
+            hpm_data_wait <= 0;
+            hpm_instr_wait <= 0;
+            hpm_branch_mispredict <= 0;
+            hpm_alu_busy <= 0;
+            hpm_jalr_hold <= 0;
+            hpm_decode_hazard <= 0;
             mstatus_mie <= 1'b0;
             mstatus_mpie <= 1'b0;
             mie_meie <= 1'b0;

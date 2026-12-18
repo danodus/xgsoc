@@ -47,6 +47,15 @@ module rv32_mem (
     input flush_in,
     input writeback_flush_in,
 
+    /* performance counter events */
+    input perf_load_use_in,
+    input perf_data_wait_in,
+    input perf_instr_wait_in,
+    input perf_branch_mispredict_in,
+    input perf_alu_busy_in,
+    input perf_jalr_hold_in,
+    input perf_decode_hazard_in,
+
     /* control in */
     input branch_predicted_taken_in,
     input branch_misaligned_in,
@@ -349,6 +358,15 @@ module rv32_mem (
 
         /* control in (from writeback) */
         .instr_retired_in(valid_out),
+
+        /* performance counter events */
+        .perf_load_use_in(perf_load_use_in),
+        .perf_data_wait_in(perf_data_wait_in),
+        .perf_instr_wait_in(perf_instr_wait_in),
+        .perf_branch_mispredict_in(perf_branch_mispredict_in),
+        .perf_alu_busy_in(perf_alu_busy_in),
+        .perf_jalr_hold_in(perf_jalr_hold_in),
+        .perf_decode_hazard_in(perf_decode_hazard_in),
 
         /* data in */
         .pc_in(pc_in),

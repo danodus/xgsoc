@@ -74,6 +74,11 @@ module rv32_core #(
     /* fetch -> hazard: waiting for the instruction bus */
     wire fetch_instr_wait;
 
+    /* performance counters */
+    logic load_use_hold;
+    logic decode_hazard_stall;
+    wire xfer_hold;
+
 `ifdef RISCV_FORMAL
     /* fetch -> decode debug control */
     logic fetch_intr;
@@ -328,6 +333,9 @@ module rv32_core #(
         /* control out */
         .pcgen_stall_out(pcgen_stall),
 
+        .load_use_hold_out(load_use_hold),
+        .decode_hazard_stall_out(decode_hazard_stall),
+
         .fetch_stall_out(fetch_stall),
         .fetch_flush_out(fetch_flush),
 
@@ -382,6 +390,9 @@ module rv32_core #(
 
         /* control out (to hazard) */
         .instr_wait_out(fetch_instr_wait),
+
+        /* performance counter */
+        .xfer_hold_out(xfer_hold),
 
         /* control out (to memory bus) */
         .instr_read_out(instr_read_out),
@@ -670,6 +681,15 @@ module rv32_core #(
         .stall_in(mem_stall),
         .flush_in(mem_flush),
         .writeback_flush_in(writeback_flush),
+
+        /* performance counter events */
+        .perf_load_use_in(load_use_hold),
+        .perf_data_wait_in(execute_external_stall),
+        .perf_instr_wait_in(fetch_instr_wait),
+        .perf_branch_mispredict_in(mem_branch_mispredicted),
+        .perf_alu_busy_in(execute_alu_busy),
+        .perf_jalr_hold_in(xfer_hold),
+        .perf_decode_hazard_in(decode_hazard_stall),
 
         /* control in */
         .branch_predicted_taken_in(execute_branch_predicted_taken),

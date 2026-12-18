@@ -56,6 +56,10 @@ module rv32_hazard_unit #(
     /* control out */
     output logic pcgen_stall_out,
 
+    /* performance counters */
+    output logic load_use_hold_out,
+    output logic decode_hazard_stall_out,
+
     output logic fetch_stall_out,
     output logic fetch_flush_out,
 
@@ -183,6 +187,9 @@ module rv32_hazard_unit #(
     assign execute_wait_for_bus = (data_read_in || data_write_in) && !data_ready_in;
 
     assign pcgen_stall_out = fetch_stall_out || pcgen_wait_for_bus;
+
+    assign load_use_hold_out = load_use_hold;
+    assign decode_hazard_stall_out = fetch_wait_for_rd_write;
 
     assign fetch_stall_out = fence_wait_in ||
                              (decode_stall_out && !fence_wait_in) || fetch_wait_for_rd_write;
