@@ -59,7 +59,6 @@ module rv32_decode (
     output logic rs2_fp_unreg_out,
     output logic [4:0] rs3_unreg_out,
     output logic rs3_read_unreg_out,
-    output logic mem_fence_unreg_out,
 
     /* control out */
     output logic branch_predicted_taken_out,
@@ -203,7 +202,6 @@ module rv32_decode (
     assign rs3_read_unreg_out = rs3_read;
     assign rs1_fp_unreg_out = rs1_fp;
     assign rs2_fp_unreg_out = rs2_fp;
-    assign mem_fence_unreg_out = mem_fence;
 
     rv32_control_unit control_unit (
         /* data in */
@@ -340,6 +338,7 @@ module rv32_decode (
                     exception_out <= 0;
                     mem_read_out <= 0;
                     mem_write_out <= 0;
+                    mem_fence_out <= 0;
                     csr_read_out <= 0;
                     csr_write_out <= 0;
                     branch_op_out <= `RV32_BRANCH_OP_NEVER;

@@ -35,7 +35,11 @@ module rv32 #(
     output      logic [3:0]  wr_mask_o,
     input  wire logic [31:0] data_in_i,
     output      logic [31:0] data_out_o,
-    input  wire logic        ack_i
+    input  wire logic        ack_i,
+
+    // FENCE.I cache maintenance handshake
+    output      logic        fence_i_o,
+    input  wire logic        fence_i_done_i
     );
 
     // instruction memory bus (from core)
@@ -148,7 +152,11 @@ module rv32 #(
         .mtip_in(mtip_i),
 
         // timer
-        .cycle_out(cycle)
+        .cycle_out(cycle),
+
+        // FENCE.I cache maintenance handshake
+        .fence_i_out(fence_i_o),
+        .fence_i_done_in(fence_i_done_i)
     );
 /*
     always_ff @(posedge clk) begin

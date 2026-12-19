@@ -13,10 +13,8 @@ module rv32_hazard_unit #(
     input decode_rs2_fp_unreg_in,
     input [4:0] decode_rs3_unreg_in,
     input decode_rs3_read_unreg_in,
-    input decode_mem_fence_unreg_in,
 
     input decode_mem_read_in,
-    input decode_mem_fence_in,
     input decode_csr_read_in,
     input [4:0] decode_rd_in,
     input decode_rd_write_in,
@@ -36,7 +34,6 @@ module rv32_hazard_unit #(
     input execute_rd_fp_in,
     input execute_mem_read_in,
     input execute_csr_read_in,
-    input execute_mem_fence_in,
     input execute_alu_busy_in,
 
     input [4:0] mem_rd_in,
@@ -46,6 +43,11 @@ module rv32_hazard_unit #(
     input mem_branch_mispredicted_in,
 
     input instr_wait_in,
+
+    /* FENCE.I cache maintenance: hold EX, flush the front-end, then redirect
+     * fetch to the instruction after the fence when the cache reports done. */
+    input fence_wait_in,
+    input fence_done_in,
 
     input data_read_in,
     input data_write_in,
@@ -75,7 +77,6 @@ module rv32_hazard_unit #(
     logic load_use_hold;
     logic pcgen_wait_for_bus;
     logic fetch_wait_for_rd_write;
-    logic fetch_wait_for_mem_fence;
     logic execute_wait_for_bus;
 
     /* Match only within the same register file. Integer x0 is not a real dest; f0 is. */
@@ -176,23 +177,29 @@ module rv32_hazard_unit #(
         end
     endgenerate
 
-    assign pcgen_wait_for_bus = instr_wait_in;
-    assign fetch_wait_for_mem_fence = decode_mem_fence_unreg_in || decode_mem_fence_in || execute_mem_fence_in;
+    /* A fence redirect must be able to clear the stalled fetch state even
+     * though the instruction bus never acknowledged the discarded request. */
+    assign pcgen_wait_for_bus = instr_wait_in && !fence_wait_in && !fence_done_in;
     assign execute_wait_for_bus = (data_read_in || data_write_in) && !data_ready_in;
 
     assign pcgen_stall_out = fetch_stall_out || pcgen_wait_for_bus;
 
-    assign fetch_stall_out = decode_stall_out || fetch_wait_for_rd_write || fetch_wait_for_mem_fence;
-    assign fetch_flush_out = pcgen_stall_out || mem_trap_in || mem_branch_mispredicted_in || fetch_overwrite_pc_in;
+    assign fetch_stall_out = fence_wait_in ||
+                             (decode_stall_out && !fence_wait_in) || fetch_wait_for_rd_write;
+    assign fetch_flush_out = pcgen_stall_out || mem_trap_in || mem_branch_mispredicted_in ||
+                             fetch_overwrite_pc_in || fence_done_in;
 
     /* load_use_hold stalls decode and fetch but not execute, so the load can
      * retire into the memory stage. The execute flush drops the consumer for
      * this cycle; it is still sitting in decode and retries once the data
-     * is registered. */
-    assign decode_stall_out = execute_stall_out || load_use_hold;
-    assign decode_flush_out = fetch_stall_out || mem_trap_in || mem_branch_mispredicted_in || fetch_overwrite_pc_in;
+     * is registered. During a fence wait decode is flushed instead of held,
+     * so no younger instruction survives behind the fence. */
+    assign decode_stall_out = fence_wait_in ? 1'b0 : (execute_stall_out || load_use_hold);
+    assign decode_flush_out = fence_wait_in || fence_done_in ||
+                              fetch_stall_out || mem_trap_in ||
+                              mem_branch_mispredicted_in || fetch_overwrite_pc_in;
 
-    assign execute_external_stall_out = mem_stall_out || execute_wait_for_bus;
+    assign execute_external_stall_out = fence_wait_in || mem_stall_out || execute_wait_for_bus;
     assign execute_stall_out = execute_external_stall_out || execute_alu_busy_in;
     assign execute_flush_out = (execute_alu_busy_in && !execute_external_stall_out) ||
         (load_use_hold && !execute_external_stall_out) ||

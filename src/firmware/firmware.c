@@ -42,8 +42,13 @@ void echo()
 
 void flush_cache(void)
 {
-    // Flush cache
+    // Write back dirty data-cache lines for framebuffer/device consumers.
     MEM_WRITE(CONFIG, 0x1);
+}
+
+static void fence_i(void)
+{
+    __asm__ volatile("fence.i" ::: "memory");
 }
 
 void clear(int color)
@@ -91,7 +96,7 @@ void main(void)
 
     // If running under the simulator, the program has already been loaded
     if (hw_conf & 0x80000000) {
-        flush_cache();
+        fence_i();
         void (*program)(void) = (void (*)(void))RAM_START;
         program();
         for(;;);
@@ -175,7 +180,7 @@ void main(void)
         }
 
         // start program
-        flush_cache();
+        fence_i();
         void (*program)(void) = (void (*)(void))RAM_START;
         program();
     }

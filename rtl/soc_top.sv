@@ -356,12 +356,23 @@ module soc_top #(
     logic [17:0] icache_waddr;
     logic        icache_busy;
     logic        icache_write_data;
+    logic        icache_flush_busy;
     logic        dcache_flush_busy;
 
+    /* FENCE.I: clean the D-cache (so newly stored code reaches SDRAM) and
+     * invalidate the I-cache, then tell the CPU it may refetch. */
+    localparam logic [1:0] FENCE_IDLE = 2'd0;
+    localparam logic [1:0] FENCE_WAIT = 2'd1;
+    localparam logic [1:0] FENCE_DONE = 2'd2;
+    logic [1:0]  fence_state = FENCE_IDLE;
+    logic        fence_i_req;
+    logic        fence_i_done;
+    wire         fence_i_active = (fence_state != FENCE_IDLE) || fence_i_req;
+
     /* Hold instruction fetch off the SDRAM while the data cache is flushing
-     * dirty lines, so a refill cannot read a stale copy of freshly written
-     * code. */
-    assign icache_mreq = cpu_i_read && !i_pm_sel && !dcache_flush_busy;
+     * dirty lines or a fence is in progress, so a refill cannot read a stale
+     * copy of freshly written code. */
+    assign icache_mreq = cpu_i_read && !i_pm_sel && !dcache_flush_busy && !fence_i_active;
     assign cpu_i_ack = i_req_pm_q ? 1'b1 : icache_ready;
     assign cpu_i_rdata = i_req_pm_q ? pmout_i : icache_dout;
 
@@ -466,7 +477,11 @@ module soc_top #(
         .wr_mask_o(wmask),
         .data_in_i(pm_sel_q ? pmout : inbus),
         .data_out_o(outbus),
-        .ack_i(cpu_ack)
+        .ack_i(cpu_ack),
+
+        // FENCE.I cache maintenance handshake
+        .fence_i_o(fence_i_req),
+        .fence_i_done_i(fence_i_done)
     );
 
     uart_rx #(.FREQ_HZ(FREQ_HZ), .BAUD_RATE(BAUD_RATE)) uart_rx(.clk(clk_cpu), .rst(rst_n), .RxD(rx_i), .fsel(1'b0), .done(doneRx),
@@ -1082,6 +1097,41 @@ module soc_top #(
         end
     end
 
+    wire fence_i_flush = (fence_state == FENCE_IDLE) && fence_i_req;
+
+    always_ff @(posedge clk_cpu) begin
+        if (!rst_n) begin
+            fence_state <= FENCE_IDLE;
+            fence_i_done <= 1'b0;
+        end else begin
+            case (fence_state)
+                FENCE_IDLE: begin
+                    fence_i_done <= 1'b0;
+                    if (fence_i_req)
+                        fence_state <= FENCE_WAIT;
+                end
+                FENCE_WAIT: begin
+                    fence_i_done <= 1'b0;
+                    if (!dcache_flush_busy && !icache_flush_busy) begin
+                        fence_i_done <= 1'b1;
+                        fence_state <= FENCE_DONE;
+                    end
+                end
+                FENCE_DONE: begin
+                    fence_i_done <= 1'b1;
+                    if (!fence_i_req) begin
+                        fence_i_done <= 1'b0;
+                        fence_state <= FENCE_IDLE;
+                    end
+                end
+                default: begin
+                    fence_i_done <= 1'b0;
+                    fence_state <= FENCE_IDLE;
+                end
+            endcase
+        end
+    end
+
     cache_controller #(
         .SET_BITS(CACHE_SET_BITS)
     ) cache_ctrl 
@@ -1111,14 +1161,15 @@ module soc_top #(
          .cache_write_data(dcache_write_data), // read DDR, write to cache
          .cache_read_data(dcache_read_data),
 `ifdef VIDEO_GRAPHITE
-         .flush(graphite_swap | req_flush_cache)
+         .flush(graphite_swap | req_flush_cache | fence_i_flush)
 `else
-         .flush(req_flush_cache)
+         .flush(req_flush_cache | fence_i_flush)
 `endif
     );
 
     cache_controller #(
-        .SET_BITS(CACHE_SET_BITS)
+        .SET_BITS(CACHE_SET_BITS),
+        .INVALIDATE(1)
     ) icache_ctrl
     (
          .addr(cpu_i_adr[25:0]),
@@ -1131,7 +1182,7 @@ module soc_top #(
          .ready(icache_ready),
          .accept(icache_accept),
          .mem_busy_out(icache_busy),
-         .flush_busy_out(),
+         .flush_busy_out(icache_flush_busy),
          .ddr_din(sys_DOUT),
          .ddr_dout(),
          .ddr_clk(clk_sdram),
@@ -1141,7 +1192,7 @@ module soc_top #(
          .waddr(icache_waddr),
          .cache_write_data(icache_write_data),
          .cache_read_data(1'b0),
-         .flush(req_flush_cache)
+         .flush(fence_i_flush)
     );
 
 `ifdef VIDEO_FB

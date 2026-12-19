@@ -21,7 +21,10 @@
 // exception: line_wr skips the refill and installs the tag from the miss.
 
 module cache_controller #(
-    parameter SET_BITS = 4
+    parameter SET_BITS = 4,
+    // Drop every line's valid bit when a flush walk visits it. D-cache flush
+    // is a write-back only; the I-cache uses this to invalidate stale code.
+    parameter INVALIDATE = 0
 ) (
     input  logic [25:0] addr,
     output logic [31:0] dout,
@@ -402,20 +405,30 @@ module cache_controller #(
                     end else begin
                         flush_way <= flush_way + 2'd1;
                     end
-                end else if (dirty[flush_set][flush_way]) begin
-                    waddr <= {flush_tag[TAG_BITS-1:0], flush_set};
-                    fill_way <= flush_way;
-                    burst_set <= flush_set;
-                    do_write <= 1'b1;
-                    flush_skip <= 1'b1;
-                    clear_beats <= 1'b1;
-                    ddr_rd <= 1'b0;
-                    ddr_wr <= 1'b0;
-                    arm_cnt <= 3'd0;
-                    saw_idle <= 1'b0;
-                    state <= ST_ARM;
                 end else begin
-                    flush_skip <= 1'b1;
+                    if (INVALIDATE) begin
+                        case (flush_way)
+                            2'd0: tag0[flush_set][TAG_BITS] <= 1'b0;
+                            2'd1: tag1[flush_set][TAG_BITS] <= 1'b0;
+                            2'd2: tag2[flush_set][TAG_BITS] <= 1'b0;
+                            default: tag3[flush_set][TAG_BITS] <= 1'b0;
+                        endcase
+                    end
+                    if (dirty[flush_set][flush_way]) begin
+                        waddr <= {flush_tag[TAG_BITS-1:0], flush_set};
+                        fill_way <= flush_way;
+                        burst_set <= flush_set;
+                        do_write <= 1'b1;
+                        flush_skip <= 1'b1;
+                        clear_beats <= 1'b1;
+                        ddr_rd <= 1'b0;
+                        ddr_wr <= 1'b0;
+                        arm_cnt <= 3'd0;
+                        saw_idle <= 1'b0;
+                        state <= ST_ARM;
+                    end else begin
+                        flush_skip <= 1'b1;
+                    end
                 end
             end
 

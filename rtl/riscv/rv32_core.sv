@@ -44,7 +44,11 @@ module rv32_core #(
     input mtip_in,
 
     /* timer */
-    output logic [63:0] cycle_out
+    output logic [63:0] cycle_out,
+
+    /* FENCE.I cache maintenance handshake */
+    output logic fence_i_out,
+    input  logic fence_i_done_in
 );
     /* hazard -> fetch control */
     logic pcgen_stall;
@@ -101,7 +105,6 @@ module rv32_core #(
     logic decode_rs2_fp_unreg;
     logic [4:0] decode_rs3_unreg;
     logic decode_rs3_read_unreg;
-    logic decode_mem_fence_unreg;
 
 `ifdef RISCV_FORMAL
     /* decode -> execute debug control */
@@ -241,6 +244,35 @@ module rv32_core #(
     logic [31:0] mem_trap_pc;
     logic [31:0] mem_branch_pc;
 
+    /* FENCE.I: it reaches EX only after every older instruction has left it,
+     * so all older stores are complete in the D-cache. Hold EX until the SoC
+     * cleans the D-cache and invalidates the I-cache, then discard the
+     * prefetched instructions and refetch at the instruction after the fence. */
+    logic fence_busy;
+    logic [31:0] fence_pc_q;
+    wire fence_in_execute = execute_valid && execute_mem_fence && !execute_exception;
+    wire fence_start = !fence_busy && fence_in_execute;
+    wire fence_done = fence_busy && fence_i_done_in;
+    wire fence_wait = fence_start || (fence_busy && !fence_i_done_in);
+    wire fence_mem_mask = fence_start || fence_busy;
+    wire [31:0] fence_next_pc = fence_pc_q + 32'd4;
+
+    assign fence_i_out = fence_busy;
+
+    always_ff @(posedge clk) begin
+        if (reset) begin
+            fence_busy <= 1'b0;
+            fence_pc_q <= 32'b0;
+        end else if (ce_i) begin
+            if (fence_start) begin
+                fence_busy <= 1'b1;
+                fence_pc_q <= execute_pc;
+            end else if (fence_done) begin
+                fence_busy <= 1'b0;
+            end
+        end
+    end
+
     rv32_hazard_unit #(
         .BYPASSING(BYPASSING)
     ) hazard_unit (
@@ -253,10 +285,8 @@ module rv32_core #(
         .decode_rs2_fp_unreg_in(decode_rs2_fp_unreg),
         .decode_rs3_unreg_in(decode_rs3_unreg),
         .decode_rs3_read_unreg_in(decode_rs3_read_unreg),
-        .decode_mem_fence_unreg_in(decode_mem_fence_unreg),
 
         .decode_mem_read_in(decode_mem_read),
-        .decode_mem_fence_in(decode_mem_fence),
         .decode_csr_read_in(decode_csr_read),
         .decode_rd_in(decode_rd),
         .decode_rd_write_in(decode_rd_write),
@@ -275,7 +305,6 @@ module rv32_core #(
         .execute_rd_fp_in(execute_rd_fp),
         .execute_mem_read_in(execute_mem_read),
         .execute_csr_read_in(execute_csr_read),
-        .execute_mem_fence_in(execute_mem_fence),
         .execute_alu_busy_in(execute_alu_busy),
 
         .mem_rd_in(mem_rd),
@@ -285,6 +314,9 @@ module rv32_core #(
         .mem_branch_mispredicted_in(mem_branch_mispredicted),
 
         .instr_wait_in(fetch_instr_wait),
+
+        .fence_wait_in(fence_wait),
+        .fence_done_in(fence_done),
 
         .data_read_in(data_read_out),
         .data_write_in(data_write_out),
@@ -333,6 +365,10 @@ module rv32_core #(
         /* control in (from mem) */
         .trap_in(mem_trap_unreg),
         .branch_mispredicted_in(mem_branch_mispredicted),
+
+        /* control in (from fence completion) */
+        .fence_redirect_in(fence_done),
+        .fence_pc_in(fence_next_pc),
 
         /* control in (from memory bus) */
         .instr_ready_in(instr_ready_in),
@@ -420,7 +456,6 @@ module rv32_core #(
         .rs2_fp_unreg_out(decode_rs2_fp_unreg),
         .rs3_unreg_out(decode_rs3_unreg),
         .rs3_read_unreg_out(decode_rs3_read_unreg),
-        .mem_fence_unreg_out(decode_mem_fence_unreg),
 
         /* control out */
         .branch_predicted_taken_out(decode_branch_predicted_taken),
@@ -631,7 +666,8 @@ module rv32_core #(
         /* control in */
         .branch_predicted_taken_in(execute_branch_predicted_taken),
         .branch_misaligned_in(execute_branch_misaligned),
-        .valid_in(execute_valid),
+        /* A held fence must not retire, take an interrupt, or reach the bus. */
+        .valid_in(execute_valid && !fence_mem_mask),
         .exception_in(execute_exception),
         .exception_cause_in(execute_exception_cause),
         .read_in(execute_mem_read),

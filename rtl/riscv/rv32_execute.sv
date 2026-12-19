@@ -339,6 +339,7 @@ module rv32_execute #(
                 exception_out <= 0;
                 mem_read_out <= 0;
                 mem_write_out <= 0;
+                mem_fence_out <= 0;
                 csr_read_out <= 0;
                 csr_write_out <= 0;
                 branch_op_out <= `RV32_BRANCH_OP_NEVER;
@@ -360,6 +361,7 @@ module rv32_execute #(
                 exception_out <= 0;
                 mem_read_out <= 0;
                 mem_write_out <= 0;
+                mem_fence_out <= 0;
                 csr_read_out <= 0;
                 csr_write_out <= 0;
                 branch_op_out <= `RV32_BRANCH_OP_NEVER;
@@ -386,6 +388,7 @@ module rv32_execute #(
                     exception_out <= 0;
                     mem_read_out <= 0;
                     mem_write_out <= 0;
+                    mem_fence_out <= 0;
                     csr_read_out <= 0;
                     csr_write_out <= 0;
                     branch_op_out <= `RV32_BRANCH_OP_NEVER;
@@ -433,6 +436,7 @@ module rv32_execute #(
                     exception_out <= 0;
                     mem_read_out <= 0;
                     mem_write_out <= 0;
+                    mem_fence_out <= 0;
                     csr_read_out <= 0;
                     csr_write_out <= 0;
                     branch_op_out <= `RV32_BRANCH_OP_NEVER;

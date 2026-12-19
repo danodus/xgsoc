@@ -32,6 +32,10 @@ module rv32_fetch #(
     input trap_in,
     input branch_mispredicted_in,
 
+    /* control in (from fence completion) */
+    input fence_redirect_in,
+    input [31:0] fence_pc_in,
+
     /* control in (from memory bus) */
     input instr_ready_in,
     input instr_fault_in,
@@ -120,7 +124,7 @@ module rv32_fetch #(
 
     assign overwrite_pc_out = overwrite_pc;
     assign instr_wait_out = instr_read_out && !skid_valid && !instr_ready_in;
-    assign redirect = overwrite_pc || trap_in || branch_mispredicted_in;
+    assign redirect = overwrite_pc || trap_in || branch_mispredicted_in || fence_redirect_in;
     assign arm_xfer_hold = !branch_predicted_taken && !(need_fetch && instr_fault_in) &&
                            (opcode == `RV32_OPCODE_JAL || opcode == 7'b1100111);
 
@@ -225,6 +229,8 @@ module rv32_fetch #(
             next_pc = trap_pc_in;
         else if (branch_mispredicted_in)
             next_pc = branch_pc_in;
+        else if (fence_redirect_in)
+            next_pc = fence_pc_in;
         else
             next_pc = pc + branch_offset;
     end
