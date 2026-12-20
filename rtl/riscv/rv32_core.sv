@@ -90,6 +90,9 @@ module rv32_core #(
     logic fetch_exception;
     logic [3:0] fetch_exception_cause;
     logic fetch_branch_predicted_taken;
+    logic fetch_bht_update;
+    logic [31:0] fetch_bht_update_pc;
+    logic fetch_bht_update_taken;
 
     /* fetch -> decode data */
     logic [31:0] fetch_pc;
@@ -392,6 +395,11 @@ module rv32_core #(
         /* data in (from mem) */
         .trap_pc_in(mem_trap_pc),
         .branch_pc_in(mem_branch_pc),
+
+        /* branch history update (from mem) */
+        .bht_update_in(fetch_bht_update),
+        .bht_update_pc_in(fetch_bht_update_pc),
+        .bht_update_taken_in(fetch_bht_update_taken),
 
         /* data in (from memory bus) */
         .instr_read_value_in(instr_read_value_in),
@@ -711,6 +719,9 @@ module rv32_core #(
         .valid_out(mem_valid),
         .trap_unreg_out(mem_trap_unreg),
         .branch_mispredicted_out(mem_branch_mispredicted),
+        .branch_update_out(fetch_bht_update),
+        .branch_update_taken_out(fetch_bht_update_taken),
+        .branch_update_pc_out(fetch_bht_update_pc),
         .rd_out(mem_rd),
         .rd_write_out(mem_rd_write),
         .rd_fp_out(mem_rd_fp),

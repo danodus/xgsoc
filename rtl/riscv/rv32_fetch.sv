@@ -40,6 +40,11 @@ module rv32_fetch #(
     input instr_ready_in,
     input instr_fault_in,
 
+    /* branch history update (from mem) */
+    input        bht_update_in,
+    input [31:0] bht_update_pc_in,
+    input        bht_update_taken_in,
+
     /* data in (from mem) */
     input [31:0] trap_pc_in,
     input [31:0] branch_pc_in,
@@ -199,16 +204,54 @@ module rv32_fetch #(
     assign opcode = issued_instr[6:0];
 
     generate
-        if (BRANCH_PREDICTION) begin
+        if (BRANCH_PREDICTION) begin : branch_prediction
+            /* Two-bit branch history table for conditional branches. The
+             * static predictor catches backward loops and jal; this learns
+             * the forward branches that are usually taken. Indexed by the
+             * fetch PC so the lookup overlaps instruction-word decode. */
+            localparam BHT_INDEX_BITS = 7;
+            localparam BHT_ENTRIES = 1 << BHT_INDEX_BITS;
+            logic [1:0] bht [0:BHT_ENTRIES-1];
+`ifdef NO_RVC
+            wire [BHT_INDEX_BITS-1:0] bht_index = pc[BHT_INDEX_BITS+1:2];
+            wire [BHT_INDEX_BITS-1:0] bht_update_index =
+                bht_update_pc_in[BHT_INDEX_BITS+1:2];
+`else
+            wire [BHT_INDEX_BITS-1:0] bht_index = pc[BHT_INDEX_BITS:1];
+            wire [BHT_INDEX_BITS-1:0] bht_update_index =
+                bht_update_pc_in[BHT_INDEX_BITS:1];
+`endif
+            wire bht_predicted_taken = bht[bht_index][1];
+
+            initial begin
+                for (int i = 0; i < BHT_ENTRIES; i = i + 1)
+                    bht[i] = 2'b01;
+            end
+
+            /* The table contents do not affect architectural correctness, so
+             * they are not reset; this lets synthesis map the table to
+             * distributed RAM. Simulation initializes it above. */
+            always_ff @(posedge clk) begin
+                if (ce_i && bht_update_in) begin
+                    if (bht_update_taken_in) begin
+                        if (bht[bht_update_index] != 2'b11)
+                            bht[bht_update_index] <= bht[bht_update_index] + 1'b1;
+                    end else begin
+                        if (bht[bht_update_index] != 2'b00)
+                            bht[bht_update_index] <= bht[bht_update_index] - 1'b1;
+                    end
+                end
+            end
+
             always_comb begin
                 casez ({opcode, sign})
                     {`RV32_OPCODE_JAL, 1'b?}: begin
                         branch_predicted_taken = 1;
                         branch_offset = imm_j;
                     end
-                    {`RV32_OPCODE_BRANCH, 1'b1}: begin
-                        branch_predicted_taken = 1;
-                        branch_offset = imm_b;
+                    {`RV32_OPCODE_BRANCH, 1'b?}: begin
+                        branch_predicted_taken = bht_predicted_taken;
+                        branch_offset = bht_predicted_taken ? imm_b : issued_len;
                     end
                     default: begin
                         branch_predicted_taken = 0;

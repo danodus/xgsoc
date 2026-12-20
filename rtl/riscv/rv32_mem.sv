@@ -96,6 +96,9 @@ module rv32_mem (
     output logic valid_out,
     output logic trap_unreg_out,
     output logic branch_mispredicted_out,
+    output logic branch_update_out,
+    output logic branch_update_taken_out,
+    output logic [31:0] branch_update_pc_out,
     output logic [4:0] rd_out,
     output logic rd_write_out,
     output logic rd_fp_out,
@@ -309,6 +312,15 @@ module rv32_mem (
             exception_cause = `RV32_MCAUSE_BREAKPOINT_EXCEPTION;
         end
     end
+
+    /* Train the fetch-stage branch history on conditional branches only.
+     * jal/jalr always resolve taken and are handled statically. */
+    wire is_cond_branch = (branch_op_in != `RV32_BRANCH_OP_NEVER) &&
+                          (branch_op_in != `RV32_BRANCH_OP_ALWAYS);
+    assign branch_update_out = valid_in && !flush_in && !take_interrupt &&
+                               !exception && is_cond_branch;
+    assign branch_update_taken_out = branch_taken;
+    assign branch_update_pc_out = pc_in;
 
     /* csr file */
     logic [31:0] csr_read_value;
