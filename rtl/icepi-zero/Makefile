@@ -33,7 +33,7 @@ SRC = \
   ../fb_expand.sv \
   ../rgb565_to_rgb888.sv \
   ../bram32bit.v \
-  ../lattice/ecp5pll.sv \
+  ../pll_video.v \
   ../bram_true2p_2clk.v \
   ../vqueue.v \
   ../../external/graphite/rtl/graphite.sv \

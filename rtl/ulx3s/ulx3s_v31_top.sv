@@ -63,33 +63,25 @@ module ulx3s_v31_top(
 
 `ifdef VIDEO
 `ifdef VIDEO_720P
-    localparam pixel_clock_hz = 75_000_000; // DMT: 74.25MHz
+    localparam pixel_clock_hz = 74_285_714; // CEA 74.25 MHz; see pll_video
 `elsif VIDEO_1080P
-    localparam pixel_clock_hz = 75_000_000; // DMT: 74.25MHz
+    localparam pixel_clock_hz = 74_285_714; // CEA 74.25 MHz; see pll_video
 `else // VGA
-    localparam pixel_clock_hz = 25_000_000; // DMT: 25MHz
+    localparam pixel_clock_hz = 25_178_571; // CEA 25.175 MHz; see pll_video
 `endif
 `endif // VIDEO
 
     assign sdram_cke = 1'b1; // SDRAM clock enable
 `ifdef VIDEO
     logic pll_video_locked;
-    logic [3:0] clocks_video;
-    ecp5pll
-    #(
-        .in_hz(25_000_000),
-        .out0_hz(5*pixel_clock_hz),
-        .out1_hz(pixel_clock_hz)
-    )
-    ecp5pll_video_inst
-    (
-        .clk_i(clk_25mhz),
-        .clk_o(clocks_video),
+    logic clk_pixel, clk_shift;
+    // Board oscillator is 25 MHz. CPU stays at 25 MHz on pll_main.
+    pll_video #(.IN_HZ(25_000_000)) pll_video_inst (
+        .clkin(clk_25mhz),
+        .clk_pixel(clk_pixel),
+        .clk_shift(clk_shift),
         .locked(pll_video_locked)
     );
-    logic clk_pixel, clk_shift;
-    assign clk_shift = clocks_video[0]; // 125 MHz
-    assign clk_pixel = clocks_video[1]; // 25 MHz
 `endif // VIDEO
 
     logic clk_cpu, clk_sdram, clk_usb;
@@ -195,6 +187,33 @@ module ulx3s_v31_top(
     );
 
 `ifdef VIDEO
+    // Qualify lock on the board oscillator. Counting on clk_pixel can finish
+    // during a lock glitch, and the sink then keeps that first bad mode.
+    logic [1:0] vlock_meta = 2'b00;
+    logic [1:0] button_meta = 2'b00;
+    logic [23:0] hdmi_arm = 24'd0;
+    logic hdmi_run = 1'b0;
+    always_ff @(posedge clk_25mhz) begin
+        vlock_meta <= {vlock_meta[0], pll_video_locked};
+        button_meta <= {button_meta[0], btn[0]};
+        if (!vlock_meta[1] || !button_meta[1]) begin
+            hdmi_arm <= 24'd0;
+            hdmi_run <= 1'b0;
+        end else if (hdmi_arm != 24'd6_250_000) begin
+            hdmi_arm <= hdmi_arm + 24'd1;
+        end else begin
+            hdmi_run <= 1'b1;
+        end
+    end
+    logic [1:0] hdmi_run_pix = 2'b00;
+    always_ff @(posedge clk_pixel or negedge hdmi_run) begin
+        if (!hdmi_run)
+            hdmi_run_pix <= 2'b00;
+        else
+            hdmi_run_pix <= {hdmi_run_pix[0], 1'b1};
+    end
+    wire hdmi_reset = ~hdmi_run_pix[1];
+
     hdmi_av #(
         .CLK_HZ(pixel_clock_hz),
 `ifdef AUDIO
@@ -205,7 +224,7 @@ module ulx3s_v31_top(
     ) hdmi_av_inst (
         .clk_pixel(clk_pixel),
         .clk_pixel_x5(clk_shift),
-        .reset(!pll_locked | ~btn[0]),
+        .reset(hdmi_reset),
         .rgb({vga_r, vga_g, vga_b}),
 `ifdef AUDIO
         .audio_left(audio_l),

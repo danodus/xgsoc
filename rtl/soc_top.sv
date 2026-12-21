@@ -190,6 +190,18 @@ module soc_top #(
 
     logic rst_n = 1'b0;
 
+`ifdef VIDEO
+    // rst_n is released on clk_cpu. Synchronize that release into the pixel clock.
+    logic [1:0] pix_rst_sync = 2'b00;
+    always_ff @(posedge clk_pixel or negedge rst_n) begin
+        if (!rst_n)
+            pix_rst_sync <= 2'b00;
+        else
+            pix_rst_sync <= {pix_rst_sync[0], 1'b1};
+    end
+    wire rst_pix_n = pix_rst_sync[1];
+`endif
+
 `ifdef VIDEO_FB
     logic vga_hsync, vga_vsync;
     logic de;
@@ -238,6 +250,14 @@ module soc_top #(
     always_ff @(posedge clk_pixel) begin
         zoom_pix_meta <= zoom_active;
         zoom_pix <= zoom_pix_meta;
+    end
+
+    // vga_vsync is produced on clk_pixel. Sample it on clk_cpu for the
+    // status register and for Graphite, which waits on this level.
+    logic vga_vsync_meta = 1'b0, vga_vsync_cpu = 1'b0;
+    always_ff @(posedge clk_cpu) begin
+        vga_vsync_meta <= vga_vsync;
+        vga_vsync_cpu <= vga_vsync_meta;
     end
 
     assign vga_r_o = RGB888[23:16];
@@ -696,7 +716,7 @@ module soc_top #(
         .vram_accept_i(gpu_active && cache_accept),
         .vram_line_o(graphite_vram_line),
 
-        .vsync_i(vga_vsync),
+        .vsync_i(vga_vsync_cpu),
         .swap_o(graphite_swap),
         .front_addr_o(graphite_front_addr),
         .clear_o(),
@@ -727,8 +747,8 @@ module soc_top #(
 
     // sample_strobe captures the sample already on audio_* (same edge as hdmi).
     // Load the following sample, or silence when the FIFO is empty.
-    always_ff @(posedge clk_pixel or negedge rst_n) begin
-        if (!rst_n) begin
+    always_ff @(posedge clk_pixel or negedge rst_pix_n) begin
+        if (!rst_pix_n) begin
             audio_l_o <= 16'd0;
             audio_r_o <= 16'd0;
         end else if (sample_strobe_i) begin
@@ -769,7 +789,7 @@ module soc_top #(
 `endif
         (iowadr == 9) ? {fb_hres, fb_vres} :
         (iowadr == 10) ? fb_addr :
-        (iowadr == 11) ? {31'b0, vga_vsync} :
+        (iowadr == 11) ? {31'b0, vga_vsync_cpu} :
 `else // VIDEO
         (iowadr == 8) ? {32'b0} :
         (iowadr == 9) ? {32'b0} :
@@ -1466,7 +1486,7 @@ module soc_top #(
     logic video_ready = 1'b0;
 
     always_ff @(posedge clk_pixel) begin
-        if (rst_n)
+        if (rst_pix_n)
             video_ready <= 1'b1;
         qready <= video_ready && !almost_empty;
     end

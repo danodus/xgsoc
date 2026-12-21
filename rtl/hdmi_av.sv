@@ -8,7 +8,10 @@
 
 module hdmi_av #(
     parameter CLK_HZ = 25_000_000,
-    parameter DVI_OUTPUT = 1'b0
+    parameter DVI_OUTPUT = 1'b0,
+    // IcePi drives the pair as two LVCMOS pins. ULX3S uses LVCMOS33D, which
+    // complements the negative pin in the I/O buffer, so this stays off there.
+    parameter TMDS_DIFFERENTIAL = 1'b0
 ) (
     input  wire logic        clk_pixel,
     input  wire logic        clk_pixel_x5,
@@ -17,6 +20,7 @@ module hdmi_av #(
     input  wire logic [15:0] audio_left,
     input  wire logic [15:0] audio_right,
     output wire logic [3:0]  gpdi_dp,
+    output wire logic [3:0]  gpdi_dn,
     output wire logic        sample_strobe,
     output wire logic [11:0] cx,
     output wire logic [11:0] cy
@@ -88,7 +92,7 @@ module hdmi_av #(
         .AUDIO_RATE(48000),
         .AUDIO_BIT_WIDTH(16),
         .TMDS_CLOCK_DDR(0),
-        .TMDS_DIFFERENTIAL(0),
+        .TMDS_DIFFERENTIAL(TMDS_DIFFERENTIAL),
         .FRAME_WIDTH(FRAME_WIDTH),
         .FRAME_HEIGHT(FRAME_HEIGHT),
         .SCREEN_WIDTH(SCREEN_WIDTH),
@@ -121,5 +125,6 @@ module hdmi_av #(
     );
 
     assign gpdi_dp = tmds_p;
+    assign gpdi_dn = tmds_n;
 
 endmodule
